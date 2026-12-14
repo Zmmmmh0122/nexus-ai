@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nexus AI（智枢）</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        width: 340px;
+        background: #080a0f;
+        color: #f1f5f9;
+        font-family: "Inter", "Microsoft YaHei UI", system-ui, sans-serif;
+        padding: 16px;
+        box-sizing: border-box;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 14px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .logo {
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        background: linear-gradient(135deg, #6366f1, #22d3ee);
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .sub {
+        font-size: 11px;
+        color: #64748b;
+      }
+      .badge {
+        font-size: 10px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(99, 102, 241, 0.14);
+        color: #a5b4fc;
+        font-family: Consolas, monospace;
+      }
+      .card {
+        background: #0e1118;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+      }
+      .muted {
+        font-size: 11px;
+        color: #94a3b8;
+        line-height: 1.5;
+        margin-top: 6px;
+      }
+      button {
+        width: 100%;
+        border: 0;
+        border-radius: 10px;
+        padding: 9px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        background: #6366f1;
+        color: #fff;
+        margin-top: 8px;
+      }
+      button:hover {
+        background: #4f46e5;
+      }
+      .code {
+        font-family: Consolas, monospace;
+        font-size: 20px;
+        letter-spacing: 0.18em;
+        color: #34d399;
+        text-align: center;
+        margin-top: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div class="brand">
+        <div class="logo">N</div>
+        <div>
+          <div class="title">Nexus AI · 智枢</div>
+          <div class="sub">Local-First Companion</div>
+        </div>
+      </div>
+      <span class="badge">V0.1</span>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span>本地服务连接</span>
+        <span id="status" class="badge">检测中...</span>
+      </div>
+      <div class="muted" id="status-detail">
+        仅在用户主动触发时通过 Native Messaging 与本地服务通信，不读取 Cookie 或密码。
+      </div>
+      <button id="pair-btn" type="button">发起桌面端配对</button>
+      <div id="pair-code" class="code" style="display: none"></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <span>提示词快捷插入</span>
+        <span class="badge">V0.4</span>
+      </div>
+      <div class="muted">将在 V0.4 接入桌面端共享提示词库，支持在已授权页面一键预览并插入。</div>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

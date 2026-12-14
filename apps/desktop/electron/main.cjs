@@ -1,0 +1,195 @@
+const { app, BrowserWindow, ipcMain } = require('electron');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+
+const SERVICE_PORT = Number(process.env.NEXUS_SERVICE_PORT || 47821);
+const SERVICE_HOST = '127.0.0.1';
+const SERVICE_BASE_URL = `http://${SERVICE_HOST}:${SERVICE_PORT}`;
+const DESKTOP_TOKEN = process.env.NEXUS_DESKTOP_TOKEN || `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
+
+let mainWindow = null;
+let serviceChild = null;
+let wsClient = null;
+
+function isTrustedSender(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  return event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame;
+}
+
+async function serviceFetch(route, options = {}) {
+  const headers = {
+    Authorization: `Bearer ${DESKTOP_TOKEN}`,
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+  const response = await fetch(`${SERVICE_BASE_URL}${route}`, {
+    ...options,
+    headers,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(data.message || `Service error ${response.status}`);
+    err.code = data.code || 'INTERNAL_ERROR';
+    throw err;
+  }
+  return data;
+}
+
+async function waitForService(timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${SERVICE_BASE_URL}/v1/health`);
+      if (res.ok) return true;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+function startLocalService() {
+  const rootDir = path.resolve(__dirname, '..', '..', '..');
+  const serviceEntry = path.join(rootDir, 'apps', 'service', 'src', 'index.ts');
+  const tsxBin = path.join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx');
+
+  serviceChild = spawn(tsxBin, [serviceEntry], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      NEXUS_SERVICE_HOST: SERVICE_HOST,
+      NEXUS_SERVICE_PORT: String(SERVICE_PORT),
+      NEXUS_DESKTOP_TOKEN: DESKTOP_TOKEN,
+    },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+}
+
+function connectEventStream() {
+  if (typeof WebSocket === 'undefined') return;
+  try {
+    wsClient = new WebSocket(`ws://${SERVICE_HOST}:${SERVICE_PORT}/v1/events`, {
+      headers: { Authorization: `Bearer ${DESKTOP_TOKEN}` },
+    });
+    wsClient.addEventListener('message', (msg) => {
+      try {
+        const parsed = JSON.parse(String(msg.data));
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('nexus:event', parsed);
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+    wsClient.addEventListener('close', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        setTimeout(connectEventStream, 2000);
+      }
+    });
+  } catch {
+    // reconnect later
+  }
+}
+
+function registerIpcHandlers() {
+  const guard = (fn) => async (event, ...args) => {
+    if (!isTrustedSender(event)) {
+      throw new Error('Untrusted IPC sender');
+    }
+    return fn(...args);
+  };
+
+  ipcMain.handle('nexus:session', guard(() => serviceFetch('/v1/session')));
+  ipcMain.handle('nexus:overview', guard((range) => serviceFetch(`/v1/overview${range ? `?range=${encodeURIComponent(range)}` : ''}`)));
+  ipcMain.handle('nexus:settings:get', guard(() => serviceFetch('/v1/settings')));
+  ipcMain.handle(
+    'nexus:settings:update',
+    guard((patch, idempotencyKey) =>
+      serviceFetch('/v1/settings', {
+        method: 'PATCH',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+        body: JSON.stringify(patch),
+      }),
+    ),
+  );
+  ipcMain.handle('nexus:clients:list', guard(() => serviceFetch('/v1/clients')));
+  ipcMain.handle(
+    'nexus:clients:revoke',
+    guard((clientId) => serviceFetch(`/v1/clients/${encodeURIComponent(clientId)}/revoke`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:pairing:create',
+    guard((payload) =>
+      fetch(`${SERVICE_BASE_URL}/v1/pairing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then((r) => r.json()),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:pairing:decide',
+    guard((pairingId, decision) =>
+      serviceFetch(`/v1/pairing/${encodeURIComponent(pairingId)}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      }),
+    ),
+  );
+  ipcMain.handle('nexus:logs:list', guard((limit) => serviceFetch(`/v1/logs?limit=${Number(limit) || 80}`)));
+  ipcMain.handle('nexus:backup:create', guard(() => serviceFetch('/v1/backup', { method: 'POST' })));
+  ipcMain.handle('nexus:export:create', guard(() => serviceFetch('/v1/export', { method: 'POST' })));
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1380,
+    height: 880,
+    minWidth: 1024,
+    minHeight: 680,
+    backgroundColor: '#090B10',
+    title: 'Nexus AI（智枢）',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#090B10',
+      symbolColor: '#94A3B8',
+      height: 38,
+    },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  const devUrl = process.env.NEXUS_DEV_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+}
+
+app.whenReady().then(async () => {
+  const alreadyUp = await waitForService(800);
+  if (!alreadyUp) {
+    startLocalService();
+    await waitForService(10000);
+  }
+  registerIpcHandlers();
+  createWindow();
+  connectEventStream();
+});
+
+app.on('window-all-closed', () => {
+  if (wsClient) wsClient.close();
+  if (serviceChild) serviceChild.kill();
+  if (process.platform !== 'darwin') app.quit();
+});

@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --nx-bg: #f6f7fb;
+    --nx-surface: #ffffff;
+    --nx-surface-elevated: #f1f4f9;
+    --nx-border: rgba(15, 23, 42, 0.08);
+    --nx-border-strong: rgba(15, 23, 42, 0.14);
+    --nx-text: #0f172a;
+    --nx-text-secondary: #475569;
+    --nx-text-muted: #64748b;
+    --nx-accent: #4f46e5;
+    --nx-accent-soft: rgba(79, 70, 229, 0.1);
+    --nx-glow: radial-gradient(60% 45% at 50% 0%, rgba(99, 102, 241, 0.09), transparent 70%);
+  }
+
+  .dark {
+    --nx-bg: #080a0f;
+    --nx-surface: #0e1118;
+    --nx-surface-elevated: #141925;
+    --nx-border: rgba(255, 255, 255, 0.07);
+    --nx-border-strong: rgba(255, 255, 255, 0.14);
+    --nx-text: #f1f5f9;
+    --nx-text-secondary: #94a3b8;
+    --nx-text-muted: #64748b;
+    --nx-accent: #6366f1;
+    --nx-accent-soft: rgba(99, 102, 241, 0.14);
+    --nx-glow: radial-gradient(65% 40% at 50% -5%, rgba(99, 102, 241, 0.18), rgba(34, 211, 238, 0.05) 45%, transparent 75%);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--nx-bg);
+    color: var(--nx-text);
+    font-family: "Inter", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    overflow: hidden;
+  }
+}
+
+.nx-app-shell {
+  background-color: var(--nx-bg);
+  background-image: var(--nx-glow);
+  background-repeat: no-repeat;
+}
+
+.nx-card {
+  background-color: var(--nx-surface);
+  border: 1px solid var(--nx-border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.nx-card:hover {
+  border-color: var(--nx-border-strong);
+}
+
+.nx-surface-elevated {
+  background-color: var(--nx-surface-elevated);
+  border: 1px solid var(--nx-border);
+}
+
+.nx-mono {
+  font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-drag-region {
+  -webkit-app-region: drag;
+}
+
+.nx-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+@keyframes nx-pulse-ring {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+.nx-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background-color: #10b981;
+  animation: nx-pulse-ring 2.2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
