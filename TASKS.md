@@ -37,8 +37,12 @@
 
 ## V0.5 — Workspace & Automation
 
-- [ ] `[尚未实现]` Project Workspaces 与 Automation 引擎
+- [x] `[已实现]` SQLite V7 迁移（`workspaces`、`workspace_documents`、`context_manifests`、`automation_rules`、`automation_runs`、`notifications` 及任务上下文绑定列）
+- [x] `[已实现]` Project Workspaces（受控路径校验、敏感文件隔离、核心工程文档只读索引与 `TASKS.md` 进度解析、`wx` 不覆盖安全补齐、无损解除关联 A12、带 Agent 授权白名单的版本化 `ContextManifest` 生成与任务自动注入）
+- [x] `[已实现]` Automation & Notification 引擎（每日 AI 使用与费用 Markdown 日报、80% 订阅额度去重预警、Agent 完成/失败自动整理、Loop Guard 防循环、休眠唤醒 `run_once`/`skip` 恢复策略 A11、派发 Agent 任务强制审批门禁）
+- [x] `[已实现]` 桌面端 `Workspaces`（4-Tab）与 `Automations`（3-Tab + 通知日报中心 + 侧边栏/顶栏未读角标）交互界面上线，点亮全部 8 大核心模块
+- [x] `[已实现]` V0.5 自动化验收测试（覆盖 A11、A12 与多 Agent 上下文授权隔离，累计 19/19 全部通过）
 
 ## V1.0 — Stable Release
 
-- [ ] `[尚未实现]` 全模块整合、权限体系完善、Windows 安装包与端到端实测
+- [ ] `[尚未实现]` 配置与非机密业务数据导入恢复闭环、数据清理重置开关、Windows 桌面打包脚本与用户/开发者文档终版完善

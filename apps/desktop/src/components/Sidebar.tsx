@@ -19,6 +19,7 @@ interface SidebarProps {
   locale: Locale;
   serviceHealth: ServiceHealth | null;
   connected: boolean;
+  unreadNotifications?: number;
 }
 
 const ICONS: Record<ModuleId, React.ComponentType<{ className?: string }>> = {
@@ -38,7 +39,14 @@ const GROUPS: Array<{ key: 'command' | 'assets' | 'system'; zh: string; en: stri
   { key: 'system', zh: '系统', en: 'System', items: ['settings'] },
 ];
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelect, locale, serviceHealth, connected }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeModule,
+  onSelect,
+  locale,
+  serviceHealth,
+  connected,
+  unreadNotifications = 0,
+}) => {
   return (
     <aside className="flex h-full w-64 shrink-0 flex-col border-r border-[var(--nx-border)] bg-[var(--nx-surface)]/80 backdrop-blur-xl">
       {/* Brand header */}
@@ -71,13 +79,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelect, locale
                 const Icon = ICONS[id];
                 const meta = MODULE_META[id];
                 const isActive = activeModule === id;
-                const isReady =
-                  id === 'overview' ||
-                  id === 'usage' ||
-                  id === 'agents' ||
-                  id === 'models' ||
-                  id === 'prompts' ||
-                  id === 'settings';
 
                 return (
                   <button
@@ -100,9 +101,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelect, locale
                       />
                       <span className="truncate">{locale === 'zh-CN' ? meta.zh : meta.en}</span>
                     </span>
-                    {!isReady && (
-                      <span className="nx-mono rounded-md border border-[var(--nx-border)] px-1.5 py-0.5 text-[10px] text-[var(--nx-text-muted)]">
-                        {meta.targetVersion}
+                    {id === 'automations' && unreadNotifications > 0 && (
+                      <span className="nx-mono rounded-full bg-violet-500 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm shadow-violet-500/40">
+                        {unreadNotifications}
                       </span>
                     )}
                   </button>

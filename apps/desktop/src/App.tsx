@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Info, XCircle } from 'lucide-react';
+import { Bell, CheckCircle2, Info, XCircle } from 'lucide-react';
 import {
   DEFAULT_DASHBOARD_CARDS,
   type ModuleId,
@@ -14,8 +14,9 @@ import { UsageView } from './components/UsageView';
 import { AgentsView } from './components/AgentsView';
 import { ModelsView } from './components/ModelsView';
 import { PromptsView } from './components/PromptsView';
+import { WorkspacesView } from './components/WorkspacesView';
+import { AutomationsView } from './components/AutomationsView';
 import { SettingsView } from './components/SettingsView';
-import { RoadmapModuleView } from './components/RoadmapModuleView';
 
 interface ToastState {
   id: number;
@@ -41,6 +42,7 @@ export const App: React.FC = () => {
   const [activeModule, setActiveModule] = useState<ModuleId>('overview');
   const [settings, setSettings] = useState<Settings>(FALLBACK_SETTINGS);
   const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -57,9 +59,14 @@ export const App: React.FC = () => {
     async (rangeOverride?: TimeRange) => {
       setLoading(true);
       try {
-        const [s, o] = await Promise.all([api.getSettings(), api.getOverview(rangeOverride)]);
+        const [s, o, n] = await Promise.all([
+          api.getSettings(),
+          api.getOverview(rangeOverride),
+          api.listNotifications(true).catch(() => ({ items: [], unread_count: 0 })),
+        ]);
         setSettings(s);
         setOverview(o);
+        setUnreadNotifications(n.unread_count);
         setConnected(true);
       } catch (err) {
         setConnected(false);
@@ -147,6 +154,7 @@ export const App: React.FC = () => {
         locale={settings.locale}
         serviceHealth={overview?.service ?? null}
         connected={connected}
+        unreadNotifications={unreadNotifications}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -157,8 +165,21 @@ export const App: React.FC = () => {
             <span>/</span>
             <span className="capitalize text-[var(--nx-text)]">{activeModule}</span>
           </div>
-          <div className="mr-28 hidden items-center gap-2 text-[11px] text-[var(--nx-text-muted)] sm:flex">
-            <span className="nx-mono">V0.4 Intelligence Center</span>
+          <div className="mr-32 hidden items-center gap-3 text-[11px] text-[var(--nx-text-muted)] sm:flex">
+            <button
+              type="button"
+              onClick={() => setActiveModule('automations')}
+              className="nx-no-drag flex items-center gap-1.5 rounded-lg border border-[var(--nx-border)] bg-[var(--nx-surface-elevated)] px-2.5 py-0.5 text-[11px] text-[var(--nx-text-secondary)] transition hover:border-violet-500/40 hover:text-[var(--nx-text)]"
+            >
+              <Bell className="h-3 w-3 text-violet-400" />
+              <span>{settings.locale === 'zh-CN' ? '通知与日报' : 'Alerts'}</span>
+              {unreadNotifications > 0 && (
+                <span className="nx-mono rounded-full bg-violet-500 px-1.5 text-[10px] font-semibold text-white">
+                  {unreadNotifications}
+                </span>
+              )}
+            </button>
+            <span className="nx-mono">V0.5 All 8 Modules Live</span>
           </div>
         </header>
 
@@ -204,6 +225,22 @@ export const App: React.FC = () => {
             <PromptsView locale={settings.locale} onToast={showToast} />
           )}
 
+          {activeModule === 'workspaces' && (
+            <WorkspacesView
+              locale={settings.locale}
+              onToast={showToast}
+              onNavigate={setActiveModule}
+            />
+          )}
+
+          {activeModule === 'automations' && (
+            <AutomationsView
+              locale={settings.locale}
+              onToast={showToast}
+              onNotificationsChanged={() => void refreshAll()}
+            />
+          )}
+
           {activeModule === 'settings' && (
             <SettingsView
               settings={settings}
@@ -212,13 +249,6 @@ export const App: React.FC = () => {
               onToast={showToast}
             />
           )}
-
-          {activeModule !== 'overview' &&
-            activeModule !== 'usage' &&
-            activeModule !== 'agents' &&
-            activeModule !== 'models' &&
-            activeModule !== 'prompts' &&
-            activeModule !== 'settings' && <RoadmapModuleView moduleId={activeModule} locale={settings.locale} />}
         </main>
       </div>
 

@@ -4,21 +4,32 @@ import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   DEFAULT_DASHBOARD_CARDS,
+  STANDARD_WORKSPACE_DOCS,
   type AgentCapabilities,
   type AgentDriverType,
   type AgentRecord,
   type AgentStatus,
   type ApprovalRecord,
   type ArtifactRecord,
+  type AutomationActionKind,
+  type AutomationRuleRecord,
+  type AutomationRunRecord,
+  type AutomationRunStatus,
+  type AutomationTriggerKind,
+  type CatchUpPolicy,
   type ChargeRecord,
   type ClientKind,
   type ClientRecord,
   type CompanyTelemetrySummary,
   type ConnectionCapabilities,
   type ConnectionRecord,
+  type ContextManifestRecord,
+  type CreateAutomationRuleInput,
   type CreateChargeInput,
+  type CreateContextManifestInput,
   type CreatePromptInput,
   type CreateQuotaSnapshotInput,
+  type CreateWorkspaceInput,
   type CurrencyCostSummary,
   type EventEnvelope,
   type EventType,
@@ -26,6 +37,7 @@ import {
   type ModelCatalogRecord,
   type ModelCategory,
   type ModelTaskScenario,
+  type NotificationRecord,
   type PairingRequestRecord,
   type PriceVersion,
   type PromptCategory,
@@ -43,14 +55,18 @@ import {
   type TelemetryDashboardData,
   type TimeRange,
   type TokenSemantics,
+  type UpdateAutomationRuleInput,
   type UpdatePromptInput,
   type UpdateSettingsInput,
   type UpsertModelInput,
   type UsageFactInput,
   type UsageSummary,
+  type WorkspaceDocRecord,
+  type WorkspaceFileEntry,
+  type WorkspaceRecord,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 interface Migration {
   version: number;
@@ -451,6 +467,109 @@ const MIGRATIONS: Migration[] = [
       DELETE FROM models_catalog WHERE is_custom = 0;
     `,
   },
+  {
+    version: 7,
+    name: 'v0_5_workspaces_and_automations',
+    sql: `
+      ALTER TABLE tasks ADD COLUMN workspace_id TEXT;
+      ALTER TABLE tasks ADD COLUMN context_manifest_id TEXT;
+
+      CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL UNIQUE,
+        description TEXT,
+        tech_stack_json TEXT NOT NULL DEFAULT '[]',
+        git_branch TEXT,
+        completed_items INTEGER NOT NULL DEFAULT 0,
+        pending_items INTEGER NOT NULL DEFAULT 0,
+        progress_percent REAL NOT NULL DEFAULT 0,
+        latest_manifest_version INTEGER NOT NULL DEFAULT 0,
+        last_indexed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_documents (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        doc_name TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        exists_on_disk INTEGER NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT,
+        content TEXT,
+        last_modified_at TEXT,
+        indexed_at TEXT NOT NULL,
+        UNIQUE (workspace_id, doc_name)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_workspace_docs_ws ON workspace_documents (workspace_id);
+
+      CREATE TABLE IF NOT EXISTS context_manifests (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        included_docs_json TEXT NOT NULL,
+        bundle_content TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        token_estimate INTEGER NOT NULL,
+        authorized_agents_json TEXT NOT NULL DEFAULT '["*"]',
+        created_at TEXT NOT NULL,
+        UNIQUE (workspace_id, version)
+      );
+
+      CREATE TABLE IF NOT EXISTS automation_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        trigger_kind TEXT NOT NULL,
+        trigger_config_json TEXT NOT NULL DEFAULT '{}',
+        action_kind TEXT NOT NULL,
+        action_config_json TEXT NOT NULL DEFAULT '{}',
+        require_approval INTEGER NOT NULL DEFAULT 0,
+        catch_up_policy TEXT NOT NULL DEFAULT 'run_once',
+        cooldown_minutes INTEGER NOT NULL DEFAULT 60,
+        last_run_at TEXT,
+        next_run_at TEXT,
+        last_status TEXT NOT NULL DEFAULT 'idle',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS automation_runs (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT NOT NULL,
+        rule_name TEXT NOT NULL,
+        trigger_source TEXT NOT NULL,
+        dedup_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        report_markdown TEXT,
+        related_task_id TEXT,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_automation_runs_dedup ON automation_runs (rule_id, dedup_key, status);
+      CREATE INDEX IF NOT EXISTS idx_automation_runs_time ON automation_runs (started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        severity TEXT NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        report_markdown TEXT,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        source_rule_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications (is_read, created_at DESC);
+    `,
+  },
 ];
 
 const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
@@ -609,6 +728,7 @@ export class NexusStorage {
     this.ensureDefaultPrices();
     this.ensureDefaultModelsCatalog();
     this.ensureDefaultPrompts();
+    this.ensureDefaultAutomationRules();
   }
 
   private runMigrations(): void {
@@ -2875,6 +2995,8 @@ export class NexusStorage {
           require_approval: number;
           blocked_reason: string | null;
           latest_run_id: string | null;
+          workspace_id: string | null;
+          context_manifest_id: string | null;
           operation_digest: string;
           created_at: string;
           updated_at: string;
@@ -2894,6 +3016,8 @@ export class NexusStorage {
       depends_on: this.getTaskDependencies(row.id),
       blocked_reason: row.blocked_reason,
       latest_run_id: row.latest_run_id,
+      workspace_id: row.workspace_id ?? null,
+      context_manifest_id: row.context_manifest_id ?? null,
       operation_digest: row.operation_digest,
       created_at: row.created_at,
       updated_at: row.updated_at,
@@ -2913,6 +3037,8 @@ export class NexusStorage {
     priority: TaskPriority;
     requireApproval?: boolean;
     dependsOn: string[];
+    workspaceId?: string | null;
+    contextManifestId?: string | null;
     autoQueue: boolean;
   }): { task: TaskRecord; approval?: ApprovalRecord; events: EventEnvelope[] } {
     return this.inTransaction(() => {
@@ -2972,8 +3098,8 @@ export class NexusStorage {
           `INSERT INTO tasks (
             id, revision, title, goal, agent_id, working_dir, priority,
             status, require_approval, blocked_reason, latest_run_id,
-            operation_digest, created_at, updated_at
-          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+            workspace_id, context_manifest_id, operation_digest, created_at, updated_at
+          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -2985,6 +3111,8 @@ export class NexusStorage {
           status,
           requireApproval ? 1 : 0,
           blockedReason,
+          input.workspaceId ?? null,
+          input.contextManifestId ?? null,
           digest,
           now,
           now,
@@ -3215,10 +3343,27 @@ export class NexusStorage {
   }
 
   public buildHandoffContext(taskId: string): string | null {
-    const depIds = this.getTaskDependencies(taskId);
-    if (depIds.length === 0) return null;
-
+    const task = this.getTask(taskId);
     const sections: string[] = [];
+
+    if (task && (task.context_manifest_id || task.workspace_id)) {
+      const manifest = task.context_manifest_id
+        ? this.getContextManifest(task.context_manifest_id)
+        : task.workspace_id
+          ? this.getLatestContextManifest(task.workspace_id)
+          : null;
+      if (manifest) {
+        const isAuthorized =
+          manifest.authorized_agents.includes('*') || manifest.authorized_agents.includes(task.agent_id);
+        if (isAuthorized) {
+          sections.push(
+            `### Authorized Workspace Context Manifest (v${manifest.version}, sha256:${manifest.sha256.slice(0, 12)})\n${manifest.bundle_content}`,
+          );
+        }
+      }
+    }
+
+    const depIds = this.getTaskDependencies(taskId);
     for (const depId of depIds) {
       const depTask = this.getTask(depId);
       const arts = this.db
@@ -4065,6 +4210,1441 @@ export class NexusStorage {
       const res = this.db.prepare('DELETE FROM prompts WHERE id = ?').run(id);
       return Number(res.changes) > 0;
     });
+  }
+
+  // ===== V0.5 Project Workspaces & Multi-Agent Context Manifests =====
+
+  private validateSafeWorkspacePath(rawPath: string): string {
+    const resolved = path.resolve(rawPath.trim());
+    const parsed = path.parse(resolved);
+    if (parsed.root.toLowerCase() === resolved.toLowerCase()) {
+      const err = new Error('WORKSPACE_ROOT_DRIVE_FORBIDDEN: 禁止将磁盘根目录直接设为项目工作空间');
+      (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+      throw err;
+    }
+    const lower = resolved.toLowerCase();
+    if (lower.startsWith('c:\\windows') || lower === 'c:\\program files' || lower === 'c:\\program files (x86)') {
+      const err = new Error('WORKSPACE_SYSTEM_DIR_FORBIDDEN: 禁止关联操作系统目录');
+      (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+      throw err;
+    }
+    if (!fs.existsSync(resolved)) {
+      const err = new Error(`WORKSPACE_PATH_NOT_FOUND: 目录不存在 (${resolved})`);
+      (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+      throw err;
+    }
+    const st = fs.statSync(resolved);
+    if (!st.isDirectory()) {
+      const err = new Error('WORKSPACE_PATH_NOT_DIRECTORY: 路径必须是文件夹');
+      (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+      throw err;
+    }
+    return resolved;
+  }
+
+  private isSensitiveEntryName(name: string): boolean {
+    const lower = name.toLowerCase();
+    if (lower === '.env' || lower.startsWith('.env.')) return true;
+    if (lower.includes('secret') || lower.includes('credential') || lower.includes('private_key')) return true;
+    if (lower.endsWith('.pem') || lower.endsWith('.key') || lower.endsWith('.pfx') || lower.startsWith('id_rsa')) {
+      return true;
+    }
+    return false;
+  }
+
+  private parseTasksMarkdownProgress(content: string | null): {
+    completed_items: number;
+    pending_items: number;
+    percent: number;
+  } {
+    if (!content) return { completed_items: 0, pending_items: 0, percent: 0 };
+    const doneMatches = content.match(/^\s*[-*]\s+\[[xX]\]/gm);
+    const todoMatches = content.match(/^\s*[-*]\s+\[\s\]/gm);
+    const completed = doneMatches ? doneMatches.length : 0;
+    const pending = todoMatches ? todoMatches.length : 0;
+    const total = completed + pending;
+    const percent = total > 0 ? Number(((completed / total) * 100).toFixed(1)) : 0;
+    return { completed_items: completed, pending_items: pending, percent };
+  }
+
+  private inspectWorkspaceDirectory(rootPath: string): {
+    techStack: string[];
+    gitBranch: string | null;
+    topFiles: WorkspaceFileEntry[];
+  } {
+    const tech = new Set<string>();
+    let gitBranch: string | null = null;
+    const topFiles: WorkspaceFileEntry[] = [];
+
+    try {
+      const gitHeadPath = path.join(rootPath, '.git', 'HEAD');
+      if (fs.existsSync(gitHeadPath)) {
+        const headRaw = fs.readFileSync(gitHeadPath, 'utf8').trim();
+        if (headRaw.startsWith('ref: refs/heads/')) {
+          gitBranch = headRaw.replace('ref: refs/heads/', '').trim();
+        } else if (headRaw.length >= 7) {
+          gitBranch = headRaw.slice(0, 8);
+        }
+      }
+    } catch {
+      // Ignore git head read errors
+    }
+
+    const pkgPath = path.join(rootPath, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      tech.add('Node.js');
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+        if (allDeps.typescript || fs.existsSync(path.join(rootPath, 'tsconfig.json')) || fs.existsSync(path.join(rootPath, 'tsconfig.base.json'))) {
+          tech.add('TypeScript');
+        }
+        if (allDeps.react) tech.add('React');
+        if (allDeps.electron) tech.add('Electron');
+        if (allDeps.tailwindcss) tech.add('Tailwind CSS');
+        if (allDeps.next) tech.add('Next.js');
+        if (allDeps.vue) tech.add('Vue');
+        if (allDeps.vitest) tech.add('Vitest');
+      } catch {
+        // Ignore malformed package.json
+      }
+    }
+    if (fs.existsSync(path.join(rootPath, 'tsconfig.json')) || fs.existsSync(path.join(rootPath, 'tsconfig.base.json'))) {
+      tech.add('TypeScript');
+    }
+    if (fs.existsSync(path.join(rootPath, 'pyproject.toml')) || fs.existsSync(path.join(rootPath, 'requirements.txt'))) {
+      tech.add('Python');
+    }
+    if (fs.existsSync(path.join(rootPath, 'Cargo.toml'))) tech.add('Rust');
+    if (fs.existsSync(path.join(rootPath, 'go.mod'))) tech.add('Go');
+
+    try {
+      const entries = fs.readdirSync(rootPath, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || this.isSensitiveEntryName(entry.name)) {
+          continue;
+        }
+        let sizeBytes: number | null = null;
+        if (entry.isFile()) {
+          try {
+            sizeBytes = fs.statSync(path.join(rootPath, entry.name)).size;
+          } catch {
+            sizeBytes = null;
+          }
+        }
+        topFiles.push({
+          name: entry.name,
+          kind: entry.isDirectory() ? 'directory' : 'file',
+          size_bytes: sizeBytes,
+        });
+      }
+      topFiles.sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+    } catch {
+      // Ignore directory listing errors
+    }
+
+    return {
+      techStack: Array.from(tech),
+      gitBranch,
+      topFiles: topFiles.slice(0, 40),
+    };
+  }
+
+  private scaffoldMissingDocsExclusive(rootPath: string, projectName: string): string[] {
+    const templates: Record<string, string> = {
+      'PROJECT.md': `# ${projectName}\n\n## 项目目标\n- 在此记录项目的核心定位、目标用户与关键交付范围。\n`,
+      'ARCHITECTURE.md': `# ${projectName} 系统架构\n\n## 模块边界与数据流\n- 在此记录核心模块划分、通信协议与安全约束。\n`,
+      'TASKS.md': `# ${projectName} 任务清单\n\n- [x] 初始化工作空间上下文\n- [ ] 完成核心模块设计与测试\n`,
+      'CHANGELOG.md': `# Changelog\n\n## [Unreleased]\n- 初始化项目文档结构。\n`,
+      'DECISIONS.md': `# 技术决策记录 (ADR)\n\n## ADR-001: 初始技术选型\n- **状态**：已采纳\n- **背景与决策**：记录关键架构权衡。\n`,
+    };
+
+    const created: string[] = [];
+    for (const [docName, content] of Object.entries(templates)) {
+      const fullPath = path.join(rootPath, docName);
+      if (fs.existsSync(fullPath)) continue;
+      try {
+        // 'wx' atomic flag guarantees existing user files can NEVER be overwritten!
+        fs.writeFileSync(fullPath, content, { encoding: 'utf8', flag: 'wx' });
+        created.push(docName);
+      } catch {
+        // EEXIST or read-only directory -> safely skip without overwriting
+      }
+    }
+    return created;
+  }
+
+  public getWorkspace(id: string): WorkspaceRecord | null {
+    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id) as
+      | {
+          id: string;
+          name: string;
+          root_path: string;
+          description: string | null;
+          tech_stack_json: string;
+          git_branch: string | null;
+          completed_items: number;
+          pending_items: number;
+          progress_percent: number;
+          latest_manifest_version: number;
+          last_indexed_at: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+
+    const docCountRow = this.db
+      .prepare('SELECT COUNT(*) as c FROM workspace_documents WHERE workspace_id = ? AND exists_on_disk = 1')
+      .get(id) as { c: number };
+
+    return {
+      id: row.id,
+      name: row.name,
+      root_path: row.root_path,
+      description: row.description,
+      tech_stack: JSON.parse(row.tech_stack_json) as string[],
+      git_branch: row.git_branch,
+      progress: {
+        completed_items: row.completed_items,
+        pending_items: row.pending_items,
+        percent: row.progress_percent,
+      },
+      doc_count: docCountRow?.c ?? 0,
+      latest_manifest_version: row.latest_manifest_version,
+      last_indexed_at: row.last_indexed_at,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  public listWorkspaces(): WorkspaceRecord[] {
+    const rows = this.db
+      .prepare('SELECT id FROM workspaces ORDER BY updated_at DESC')
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => this.getWorkspace(r.id)!);
+  }
+
+  public listWorkspaceDocuments(workspaceId: string): WorkspaceDocRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM workspace_documents WHERE workspace_id = ? ORDER BY doc_name ASC')
+      .all(workspaceId) as Array<{
+      id: string;
+      workspace_id: string;
+      doc_name: string;
+      relative_path: string;
+      exists_on_disk: number;
+      size_bytes: number;
+      sha256: string | null;
+      content: string | null;
+      last_modified_at: string | null;
+      indexed_at: string;
+    }>;
+
+    // Sort following STANDARD_WORKSPACE_DOCS order first
+    const orderMap = new Map<string, number>(STANDARD_WORKSPACE_DOCS.map((d, i) => [d, i]));
+    return rows
+      .map((r) => ({
+        id: r.id,
+        workspace_id: r.workspace_id,
+        doc_name: r.doc_name,
+        relative_path: r.relative_path,
+        exists_on_disk: Boolean(r.exists_on_disk),
+        size_bytes: r.size_bytes,
+        sha256: r.sha256,
+        content: r.content,
+        last_modified_at: r.last_modified_at,
+        indexed_at: r.indexed_at,
+      }))
+      .sort((a, b) => (orderMap.get(a.doc_name) ?? 99) - (orderMap.get(b.doc_name) ?? 99));
+  }
+
+  public createWorkspace(
+    input: CreateWorkspaceInput,
+    actorClientId: string,
+    requestId: string,
+  ): { workspace: WorkspaceRecord; scaffolded_docs: string[]; event: EventEnvelope } {
+    const safeRoot = this.validateSafeWorkspacePath(input.root_path);
+    const existing = this.db
+      .prepare('SELECT id FROM workspaces WHERE lower(root_path) = lower(?)')
+      .get(safeRoot) as { id: string } | undefined;
+    if (existing) {
+      const reindexed = this.indexWorkspace(existing.id);
+      return { workspace: reindexed.workspace, scaffolded_docs: [], event: reindexed.event };
+    }
+
+    const scaffoldedDocs = input.scaffold_missing_docs
+      ? this.scaffoldMissingDocsExclusive(safeRoot, input.name.trim())
+      : [];
+
+    const id = `wks_${crypto.randomBytes(5).toString('hex')}`;
+    const now = new Date().toISOString();
+
+    this.inTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO workspaces (
+            id, name, root_path, description, tech_stack_json, git_branch,
+            completed_items, pending_items, progress_percent, latest_manifest_version,
+            last_indexed_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, '[]', NULL, 0, 0, 0, 0, NULL, ?, ?)`,
+        )
+        .run(id, input.name.trim(), safeRoot, input.description?.trim() || null, now, now);
+
+      this.recordAudit({
+        actorClientId,
+        action: 'workspace.create',
+        targetType: 'workspace',
+        targetId: id,
+        decision: 'allow',
+        requestId,
+        details: { root_path: safeRoot, scaffolded_docs: scaffoldedDocs },
+      });
+    });
+
+    const indexed = this.indexWorkspace(id);
+    return { workspace: indexed.workspace, scaffolded_docs: scaffoldedDocs, event: indexed.event };
+  }
+
+  public indexWorkspace(workspaceId: string): {
+    workspace: WorkspaceRecord;
+    documents: WorkspaceDocRecord[];
+    event: EventEnvelope;
+  } {
+    const current = this.getWorkspace(workspaceId);
+    if (!current) {
+      const err = new Error('WORKSPACE_NOT_FOUND');
+      (err as Error & { code?: string }).code = 'NOT_FOUND';
+      throw err;
+    }
+
+    const safeRoot = this.validateSafeWorkspacePath(current.root_path);
+    const dirInfo = this.inspectWorkspaceDirectory(safeRoot);
+    const now = new Date().toISOString();
+    let tasksContent: string | null = null;
+
+    return this.inTransaction(() => {
+      for (const docName of STANDARD_WORKSPACE_DOCS) {
+        const fullPath = path.join(safeRoot, docName);
+        let existsOnDisk = false;
+        let sizeBytes = 0;
+        let sha256: string | null = null;
+        let content: string | null = null;
+        let mtimeIso: string | null = null;
+
+        if (fs.existsSync(fullPath)) {
+          try {
+            const st = fs.statSync(fullPath);
+            if (st.isFile()) {
+              existsOnDisk = true;
+              sizeBytes = st.size;
+              mtimeIso = st.mtime.toISOString();
+              const rawBuf = fs.readFileSync(fullPath);
+              sha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+              // Cap stored preview at 64KB UTF-8 to keep SQLite nimble
+              content = rawBuf.subarray(0, 65536).toString('utf8');
+              if (docName === 'TASKS.md') {
+                tasksContent = content;
+              }
+            }
+          } catch {
+            existsOnDisk = false;
+          }
+        }
+
+        const existingDoc = this.db
+          .prepare('SELECT id FROM workspace_documents WHERE workspace_id = ? AND doc_name = ?')
+          .get(workspaceId, docName) as { id: string } | undefined;
+
+        if (existingDoc) {
+          this.db
+            .prepare(
+              `UPDATE workspace_documents
+               SET exists_on_disk = ?, size_bytes = ?, sha256 = ?, content = ?, last_modified_at = ?, indexed_at = ?
+               WHERE id = ?`,
+            )
+            .run(existsOnDisk ? 1 : 0, sizeBytes, sha256, content, mtimeIso, now, existingDoc.id);
+        } else {
+          this.db
+            .prepare(
+              `INSERT INTO workspace_documents (
+                id, workspace_id, doc_name, relative_path, exists_on_disk,
+                size_bytes, sha256, content, last_modified_at, indexed_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              `wdoc_${crypto.randomBytes(5).toString('hex')}`,
+              workspaceId,
+              docName,
+              docName,
+              existsOnDisk ? 1 : 0,
+              sizeBytes,
+              sha256,
+              content,
+              mtimeIso,
+              now,
+            );
+        }
+      }
+
+      const progress = this.parseTasksMarkdownProgress(tasksContent);
+      this.db
+        .prepare(
+          `UPDATE workspaces
+           SET tech_stack_json = ?, git_branch = ?, completed_items = ?,
+               pending_items = ?, progress_percent = ?, last_indexed_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          JSON.stringify(dirInfo.techStack),
+          dirInfo.gitBranch,
+          progress.completed_items,
+          progress.pending_items,
+          progress.percent,
+          now,
+          now,
+          workspaceId,
+        );
+
+      const workspace = this.getWorkspace(workspaceId)!;
+      const documents = this.listWorkspaceDocuments(workspaceId);
+      const event = this.appendEvent({
+        type: 'workspace.changed',
+        subject: { type: 'workspace', id: workspaceId },
+        payload: {
+          name: workspace.name,
+          doc_count: workspace.doc_count,
+          progress_percent: workspace.progress.percent,
+        },
+      });
+      return { workspace, documents, event };
+    });
+  }
+
+  public scaffoldWorkspaceDocs(
+    workspaceId: string,
+    actorClientId: string,
+    requestId: string,
+  ): { created_files: string[]; workspace: WorkspaceRecord; documents: WorkspaceDocRecord[]; event: EventEnvelope } {
+    const ws = this.getWorkspace(workspaceId);
+    if (!ws) {
+      const err = new Error('WORKSPACE_NOT_FOUND');
+      (err as Error & { code?: string }).code = 'NOT_FOUND';
+      throw err;
+    }
+    const createdFiles = this.scaffoldMissingDocsExclusive(ws.root_path, ws.name);
+    this.recordAudit({
+      actorClientId,
+      action: 'workspace.scaffold_missing_docs',
+      targetType: 'workspace',
+      targetId: workspaceId,
+      decision: 'allow',
+      requestId,
+      details: { created_files: createdFiles, overwrite_policy: 'never_overwrite_wx' },
+    });
+    const indexed = this.indexWorkspace(workspaceId);
+    return { created_files: createdFiles, ...indexed };
+  }
+
+  public getWorkspaceDetail(workspaceId: string): {
+    workspace: WorkspaceRecord;
+    documents: WorkspaceDocRecord[];
+    manifests: ContextManifestRecord[];
+    top_files: WorkspaceFileEntry[];
+    tasks: TaskRecord[];
+  } | null {
+    const workspace = this.getWorkspace(workspaceId);
+    if (!workspace) return null;
+    const documents = this.listWorkspaceDocuments(workspaceId);
+    const manifests = this.listContextManifests(workspaceId);
+    const dirInfo = fs.existsSync(workspace.root_path)
+      ? this.inspectWorkspaceDirectory(workspace.root_path)
+      : { topFiles: [] };
+    const normRoot = path.normalize(workspace.root_path).toLowerCase();
+    const tasks = this.listTasks().filter(
+      (t) =>
+        t.workspace_id === workspaceId ||
+        path.normalize(t.working_dir).toLowerCase() === normRoot ||
+        path.normalize(t.working_dir).toLowerCase().startsWith(normRoot + path.sep),
+    );
+    return {
+      workspace,
+      documents,
+      manifests,
+      top_files: dirInfo.topFiles,
+      tasks,
+    };
+  }
+
+  /**
+   * A12: Removing a workspace ONLY unlinks it from Nexus AI's SQLite database.
+   * It MUST NEVER delete or modify any files inside the user's project directory!
+   */
+  public removeWorkspace(
+    workspaceId: string,
+    actorClientId: string,
+    requestId: string,
+  ): { removed: boolean; root_path: string; event: EventEnvelope } | null {
+    return this.inTransaction(() => {
+      const ws = this.getWorkspace(workspaceId);
+      if (!ws) return null;
+
+      this.db
+        .prepare('UPDATE tasks SET workspace_id = NULL, context_manifest_id = NULL WHERE workspace_id = ?')
+        .run(workspaceId);
+      this.db.prepare('DELETE FROM context_manifests WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM workspace_documents WHERE workspace_id = ?').run(workspaceId);
+      this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(workspaceId);
+
+      this.recordAudit({
+        actorClientId,
+        action: 'workspace.unlink_only',
+        targetType: 'workspace',
+        targetId: workspaceId,
+        decision: 'allow',
+        requestId,
+        details: { root_path: ws.root_path, disk_files_touched: false },
+      });
+
+      const event = this.appendEvent({
+        type: 'workspace.changed',
+        subject: { type: 'workspace', id: workspaceId },
+        correlation_id: requestId,
+        payload: { action: 'unlinked', name: ws.name },
+      });
+
+      return { removed: true, root_path: ws.root_path, event };
+    });
+  }
+
+  public createContextManifest(
+    workspaceId: string,
+    input: CreateContextManifestInput,
+  ): { manifest: ContextManifestRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const ws = this.getWorkspace(workspaceId);
+      if (!ws) {
+        const err = new Error('WORKSPACE_NOT_FOUND');
+        (err as Error & { code?: string }).code = 'NOT_FOUND';
+        throw err;
+      }
+
+      const docs = this.listWorkspaceDocuments(workspaceId).filter(
+        (d) => d.exists_on_disk && d.content && input.included_docs.includes(d.doc_name),
+      );
+      if (docs.length === 0) {
+        const err = new Error('NO_EXISTING_DOCS_SELECTED: 所选项目文档均不存在或为空');
+        (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+        throw err;
+      }
+
+      const nextVersion = ws.latest_manifest_version + 1;
+      const now = new Date().toISOString();
+
+      const headerLines = [
+        `# Nexus AI Project Context Manifest — ${ws.name} (v${nextVersion})`,
+        `- Workspace Root: \`${ws.root_path}\``,
+        `- Tech Stack: ${ws.tech_stack.length > 0 ? ws.tech_stack.join(', ') : 'General'}`,
+        ...(ws.git_branch ? [`- Git Branch: \`${ws.git_branch}\``] : []),
+        `- Task Progress: ${ws.progress.completed_items}/${ws.progress.completed_items + ws.progress.pending_items} (${ws.progress.percent}%)`,
+        `- Generated At: ${now}`,
+      ];
+      if (input.custom_instruction && input.custom_instruction.trim()) {
+        headerLines.push(`\n## Shared Collaboration Instruction\n${input.custom_instruction.trim()}`);
+      }
+
+      const docSections = docs.map(
+        (d) =>
+          `## Document: ${d.doc_name} (sha256:${(d.sha256 ?? '').slice(0, 12)})\n\n${(d.content ?? '').trim()}`,
+      );
+
+      const bundleContent = `${headerLines.join('\n')}\n\n---\n\n${docSections.join('\n\n---\n\n')}`;
+      const sha256 = crypto.createHash('sha256').update(bundleContent, 'utf8').digest('hex');
+      const tokenEstimate = Math.max(1, Math.ceil(Buffer.byteLength(bundleContent, 'utf8') / 3.6));
+      const id = `cmf_${crypto.randomBytes(5).toString('hex')}`;
+      const includedNames = docs.map((d) => d.doc_name);
+      const authorizedAgents = input.authorized_agents.length > 0 ? input.authorized_agents : ['*'];
+
+      this.db
+        .prepare(
+          `INSERT INTO context_manifests (
+            id, workspace_id, version, included_docs_json, bundle_content,
+            sha256, token_estimate, authorized_agents_json, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          workspaceId,
+          nextVersion,
+          JSON.stringify(includedNames),
+          bundleContent,
+          sha256,
+          tokenEstimate,
+          JSON.stringify(authorizedAgents),
+          now,
+        );
+
+      this.db
+        .prepare('UPDATE workspaces SET latest_manifest_version = ?, updated_at = ? WHERE id = ?')
+        .run(nextVersion, now, workspaceId);
+
+      const manifest = this.getContextManifest(id)!;
+      const event = this.appendEvent({
+        type: 'context_manifest.created',
+        subject: { type: 'context_manifest', id },
+        payload: {
+          workspace_id: workspaceId,
+          version: nextVersion,
+          sha256: sha256.slice(0, 16),
+          token_estimate: tokenEstimate,
+        },
+      });
+
+      return { manifest, event };
+    });
+  }
+
+  public getContextManifest(id: string): ContextManifestRecord | null {
+    const row = this.db.prepare('SELECT * FROM context_manifests WHERE id = ?').get(id) as
+      | {
+          id: string;
+          workspace_id: string;
+          version: number;
+          included_docs_json: string;
+          bundle_content: string;
+          sha256: string;
+          token_estimate: number;
+          authorized_agents_json: string;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      workspace_id: row.workspace_id,
+      version: row.version,
+      included_docs: JSON.parse(row.included_docs_json) as string[],
+      bundle_content: row.bundle_content,
+      sha256: row.sha256,
+      token_estimate: row.token_estimate,
+      authorized_agents: JSON.parse(row.authorized_agents_json) as string[],
+      created_at: row.created_at,
+    };
+  }
+
+  public getLatestContextManifest(workspaceId: string): ContextManifestRecord | null {
+    const row = this.db
+      .prepare('SELECT id FROM context_manifests WHERE workspace_id = ? ORDER BY version DESC LIMIT 1')
+      .get(workspaceId) as { id: string } | undefined;
+    return row ? this.getContextManifest(row.id) : null;
+  }
+
+  public listContextManifests(workspaceId: string): ContextManifestRecord[] {
+    const rows = this.db
+      .prepare('SELECT id FROM context_manifests WHERE workspace_id = ? ORDER BY version DESC LIMIT 20')
+      .all(workspaceId) as Array<{ id: string }>;
+    return rows.map((r) => this.getContextManifest(r.id)!);
+  }
+
+  // ===== V0.5 Automations & Notification Center =====
+
+  public computeNextScheduleIso(
+    triggerKind: AutomationTriggerKind,
+    triggerConfig: Record<string, unknown>,
+    fromDate: Date = new Date(),
+  ): string | null {
+    if (triggerKind === 'schedule_daily') {
+      const dailyTime = typeof triggerConfig.daily_time === 'string' ? triggerConfig.daily_time : '21:00';
+      const [hhRaw = '21', mmRaw = '00'] = dailyTime.split(':');
+      const hh = Math.min(23, Math.max(0, Number(hhRaw) || 21));
+      const mm = Math.min(59, Math.max(0, Number(mmRaw) || 0));
+      const next = new Date(fromDate.getTime());
+      next.setSeconds(0, 0);
+      next.setHours(hh, mm, 0, 0);
+      if (next.getTime() <= fromDate.getTime()) {
+        next.setDate(next.getDate() + 1);
+      }
+      return next.toISOString();
+    }
+    if (triggerKind === 'schedule_interval') {
+      const mins = Math.max(1, Number(triggerConfig.interval_minutes) || 60);
+      return new Date(fromDate.getTime() + mins * 60 * 1000).toISOString();
+    }
+    return null;
+  }
+
+  private ensureDefaultAutomationRules(): void {
+    const countRow = this.db.prepare('SELECT COUNT(*) as c FROM automation_rules').get() as { c: number };
+    if ((countRow?.c ?? 0) > 0) return;
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const defaults: Array<{
+      id: string;
+      name: string;
+      description: string;
+      trigger_kind: AutomationTriggerKind;
+      trigger_config: Record<string, unknown>;
+      action_kind: AutomationActionKind;
+      action_config: Record<string, unknown>;
+      catch_up_policy: CatchUpPolicy;
+      cooldown_minutes: number;
+    }> = [
+      {
+        id: 'rul_daily_usage_report',
+        name: '每日 AI 使用量与费用报告',
+        description: '每日定时汇总 OpenAI / Gemini / Claude Token 消耗、缓存命中率、等效费用与额度状态，生成 Markdown 日报。',
+        trigger_kind: 'schedule_daily',
+        trigger_config: { daily_time: '21:00' },
+        action_kind: 'generate_usage_report',
+        action_config: { range: '24h' },
+        catch_up_policy: 'run_once',
+        cooldown_minutes: 60,
+      },
+      {
+        id: 'rul_quota_80_alert',
+        name: '订阅额度 80% 高水位预警',
+        description: '当本机任一 AI 账号 5h 或每周额度使用率达到 80% 时自动发送去重预警通知（同一重置周期内不重复轰炸）。',
+        trigger_kind: 'quota_threshold',
+        trigger_config: { threshold_percent: 80, provider: 'all' },
+        action_kind: 'create_quota_alert',
+        action_config: {},
+        catch_up_policy: 'run_once',
+        cooldown_minutes: 180,
+      },
+      {
+        id: 'rul_agent_failed_notify',
+        name: 'Agent 任务失败即时提醒',
+        description: '当受管智能体运行异常退出时，自动收集退出码与错误摘要推送至通知中心。',
+        trigger_kind: 'agent_run_failed',
+        trigger_config: {},
+        action_kind: 'summarize_run_result',
+        action_config: {},
+        catch_up_policy: 'skip',
+        cooldown_minutes: 0,
+      },
+      {
+        id: 'rul_agent_completed_digest',
+        name: 'Agent 任务完成结果自动整理',
+        description: '当智能体任务执行成功时，自动提取版本化输出产物摘要并归档至通知中心。',
+        trigger_kind: 'agent_run_completed',
+        trigger_config: {},
+        action_kind: 'summarize_run_result',
+        action_config: {},
+        catch_up_policy: 'skip',
+        cooldown_minutes: 0,
+      },
+    ];
+
+    const stmt = this.db.prepare(
+      `INSERT INTO automation_rules (
+        id, name, description, enabled, trigger_kind, trigger_config_json,
+        action_kind, action_config_json, require_approval, catch_up_policy,
+        cooldown_minutes, last_run_at, next_run_at, last_status, created_at, updated_at
+      ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, 0, ?, ?, NULL, ?, 'idle', ?, ?)`,
+    );
+
+    for (const r of defaults) {
+      const nextRunAt = this.computeNextScheduleIso(r.trigger_kind, r.trigger_config, now);
+      stmt.run(
+        r.id,
+        r.name,
+        r.description,
+        r.trigger_kind,
+        JSON.stringify(r.trigger_config),
+        r.action_kind,
+        JSON.stringify(r.action_config),
+        r.catch_up_policy,
+        r.cooldown_minutes,
+        nextRunAt,
+        nowIso,
+        nowIso,
+      );
+    }
+  }
+
+  public getAutomationRule(id: string): AutomationRuleRecord | null {
+    const row = this.db.prepare('SELECT * FROM automation_rules WHERE id = ?').get(id) as
+      | {
+          id: string;
+          name: string;
+          description: string | null;
+          enabled: number;
+          trigger_kind: AutomationTriggerKind;
+          trigger_config_json: string;
+          action_kind: AutomationActionKind;
+          action_config_json: string;
+          require_approval: number;
+          catch_up_policy: CatchUpPolicy;
+          cooldown_minutes: number;
+          last_run_at: string | null;
+          next_run_at: string | null;
+          last_status: AutomationRunStatus;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      enabled: Boolean(row.enabled),
+      trigger_kind: row.trigger_kind,
+      trigger_config: JSON.parse(row.trigger_config_json) as Record<string, unknown>,
+      action_kind: row.action_kind,
+      action_config: JSON.parse(row.action_config_json) as Record<string, unknown>,
+      require_approval: Boolean(row.require_approval),
+      catch_up_policy: row.catch_up_policy,
+      cooldown_minutes: row.cooldown_minutes,
+      last_run_at: row.last_run_at,
+      next_run_at: row.next_run_at,
+      last_status: row.last_status,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  public listAutomationRules(): AutomationRuleRecord[] {
+    const rows = this.db
+      .prepare('SELECT id FROM automation_rules ORDER BY created_at ASC')
+      .all() as Array<{ id: string }>;
+    return rows.map((r) => this.getAutomationRule(r.id)!);
+  }
+
+  public createAutomationRule(input: CreateAutomationRuleInput): AutomationRuleRecord {
+    const id = `rul_${crypto.randomBytes(5).toString('hex')}`;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const forceApproval = input.action_kind === 'dispatch_agent_task' ? true : input.require_approval;
+    const nextRunAt = input.enabled ? this.computeNextScheduleIso(input.trigger_kind, input.trigger_config, now) : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO automation_rules (
+          id, name, description, enabled, trigger_kind, trigger_config_json,
+          action_kind, action_config_json, require_approval, catch_up_policy,
+          cooldown_minutes, last_run_at, next_run_at, last_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'idle', ?, ?)`,
+      )
+      .run(
+        id,
+        input.name.trim(),
+        input.description?.trim() || null,
+        input.enabled ? 1 : 0,
+        input.trigger_kind,
+        JSON.stringify(input.trigger_config),
+        input.action_kind,
+        JSON.stringify(input.action_config),
+        forceApproval ? 1 : 0,
+        input.catch_up_policy,
+        input.cooldown_minutes,
+        nextRunAt,
+        nowIso,
+        nowIso,
+      );
+
+    return this.getAutomationRule(id)!;
+  }
+
+  public updateAutomationRule(id: string, patch: UpdateAutomationRuleInput): AutomationRuleRecord | null {
+    const current = this.getAutomationRule(id);
+    if (!current) return null;
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextEnabled = patch.enabled ?? current.enabled;
+    const nextTriggerCfg = patch.trigger_config ?? current.trigger_config;
+    const nextActionCfg = patch.action_config ?? current.action_config;
+    const nextApproval =
+      current.action_kind === 'dispatch_agent_task' ? true : (patch.require_approval ?? current.require_approval);
+    const nextRunAt = nextEnabled
+      ? this.computeNextScheduleIso(current.trigger_kind, nextTriggerCfg, now)
+      : null;
+
+    this.db
+      .prepare(
+        `UPDATE automation_rules
+         SET name = ?, description = ?, enabled = ?, trigger_config_json = ?,
+             action_config_json = ?, require_approval = ?, catch_up_policy = ?,
+             cooldown_minutes = ?, next_run_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name?.trim() || current.name,
+        patch.description !== undefined ? patch.description : current.description,
+        nextEnabled ? 1 : 0,
+        JSON.stringify(nextTriggerCfg),
+        JSON.stringify(nextActionCfg),
+        nextApproval ? 1 : 0,
+        patch.catch_up_policy ?? current.catch_up_policy,
+        patch.cooldown_minutes ?? current.cooldown_minutes,
+        nextRunAt,
+        nowIso,
+        id,
+      );
+
+    return this.getAutomationRule(id);
+  }
+
+  public deleteAutomationRule(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM automation_rules WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  public listAutomationRuns(limit = 50): AutomationRunRecord[] {
+    return this.db
+      .prepare('SELECT * FROM automation_runs ORDER BY started_at DESC LIMIT ?')
+      .all(limit) as AutomationRunRecord[];
+  }
+
+  public createNotification(input: {
+    severity: NotificationRecord['severity'];
+    category: NotificationRecord['category'];
+    title: string;
+    body: string;
+    reportMarkdown?: string | null;
+    sourceRuleId?: string | null;
+  }): { notification: NotificationRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const id = `ntf_${crypto.randomBytes(5).toString('hex')}`;
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO notifications (
+            id, severity, category, title, body, report_markdown, is_read, source_rule_id, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          input.severity,
+          input.category,
+          input.title,
+          input.body,
+          input.reportMarkdown ?? null,
+          input.sourceRuleId ?? null,
+          now,
+        );
+
+      const notification: NotificationRecord = {
+        id,
+        severity: input.severity,
+        category: input.category,
+        title: input.title,
+        body: input.body,
+        report_markdown: input.reportMarkdown ?? null,
+        is_read: false,
+        source_rule_id: input.sourceRuleId ?? null,
+        created_at: now,
+      };
+
+      const event = this.appendEvent({
+        type: 'notification.created',
+        subject: { type: 'notification', id },
+        payload: {
+          severity: notification.severity,
+          category: notification.category,
+          title: notification.title,
+        },
+      });
+
+      return { notification, event };
+    });
+  }
+
+  public listNotifications(opts?: { unreadOnly?: boolean; limit?: number }): NotificationRecord[] {
+    const limit = opts?.limit ?? 60;
+    const rows = (
+      opts?.unreadOnly
+        ? this.db
+            .prepare('SELECT * FROM notifications WHERE is_read = 0 ORDER BY created_at DESC LIMIT ?')
+            .all(limit)
+        : this.db.prepare('SELECT * FROM notifications ORDER BY created_at DESC LIMIT ?').all(limit)
+    ) as Array<{
+      id: string;
+      severity: NotificationRecord['severity'];
+      category: NotificationRecord['category'];
+      title: string;
+      body: string;
+      report_markdown: string | null;
+      is_read: number;
+      source_rule_id: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      severity: r.severity,
+      category: r.category,
+      title: r.title,
+      body: r.body,
+      report_markdown: r.report_markdown,
+      is_read: Boolean(r.is_read),
+      source_rule_id: r.source_rule_id,
+      created_at: r.created_at,
+    }));
+  }
+
+  public getUnreadNotificationCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM notifications WHERE is_read = 0').get() as { c: number };
+    return row?.c ?? 0;
+  }
+
+  public markNotificationRead(id: string): boolean {
+    const res = this.db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  public markAllNotificationsRead(): number {
+    const res = this.db.prepare('UPDATE notifications SET is_read = 1 WHERE is_read = 0').run();
+    return Number(res.changes);
+  }
+
+  public generateUsageReportMarkdown(range: TimeRange = '24h'): {
+    title: string;
+    summary: string;
+    markdown: string;
+  } {
+    const tel = this.getTelemetryDashboard(range, 'all');
+    const quotas = this.listLatestQuotas();
+    const workspaces = this.listWorkspaces();
+    const tasks = this.listTasks();
+    const succeededTasks = tasks.filter((t) => t.status === 'succeeded').length;
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const rangeLabel = range === '24h' ? '近 24 小时' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '全量历史';
+
+    const companyRows = tel.companies
+      .map(
+        (c) =>
+          `| **${c.name}** | ${c.requests.toLocaleString()} | ${(c.total_tokens / 1_000_000).toFixed(2)}M | ${c.cache_hit_percent}% | $${c.estimated_cost_usd.toFixed(2)} | ${
+            c.quota_weekly_percent !== null ? `${c.quota_weekly_percent}%` : c.quota_5h_percent !== null ? `${c.quota_5h_percent}%` : '未知'
+          } |`,
+      )
+      .join('\n');
+
+    const topModelsRows =
+      tel.distributions.length > 0
+        ? tel.distributions
+            .map(
+              (d) =>
+                `- **${d.model}** (${d.provider})：\`${d.tokens.toLocaleString()}\` Tokens (${d.token_percent}%) · 等效 \`$${d.cost_usd.toFixed(2)}\``,
+            )
+            .join('\n')
+        : '- 当前时间窗口内暂无模型调用记录。';
+
+    const quotaWarnings = quotas.filter((q) => (q.percent_used ?? 0) >= 80 && !q.stale);
+    const quotaSection =
+      quotaWarnings.length > 0
+        ? quotaWarnings
+            .map(
+              (q) =>
+                `- ⚠️ **${q.provider.toUpperCase()} (${q.quota_scope} / ${q.window_id})**：已用 **${q.percent_used}%**${
+                  q.reset_at ? `，重置时间 \`${q.reset_at}\`` : ''
+                }`,
+            )
+            .join('\n')
+        : '- 所有已连接平台额度均处于安全水位（< 80%）。';
+
+    const wsSection =
+      workspaces.length > 0
+        ? workspaces
+            .map(
+              (w) =>
+                `- **${w.name}** (\`${w.root_path}\`)：任务完成度 **${w.progress.percent}%** (${w.progress.completed_items}/${
+                  w.progress.completed_items + w.progress.pending_items
+                }) · 已索引文档 ${w.doc_count} 份 · 上下文版本 v${w.latest_manifest_version}`,
+            )
+            .join('\n')
+        : '- 尚未关联本地项目工作空间。';
+
+    const summary = `${rangeLabel}共调用 ${tel.requests_card.total.toLocaleString()} 次，累计 ${(
+      tel.tokens_card.total / 1_000_000
+    ).toFixed(2)}M Tokens（缓存命中率 ${tel.tokens_card.cache_hit_percent}%），等效 API 费用 $${tel.cost_card.total_usd.toFixed(2)}，已确认实付 $${tel.cost_card.confirmed_actual_usd.toFixed(2)}。`;
+
+    const markdown = [
+      `# Nexus AI（智枢）统一使用报告 · ${dateStr} (${rangeLabel})`,
+      '',
+      `> 数据口径说明：Token 与模型分布源自本机实测会话记录（\`reported\`），等效美元由模型中心公开参考单价独立推导（\`estimated\`），已确认实付来自费用账本，绝不混加。`,
+      '',
+      '## 1. 核心指标总览',
+      `- **总请求次数**：\`${tel.requests_card.total.toLocaleString()}\` 次（成功 ${tel.requests_card.succeeded} / 失败运行 ${tel.requests_card.failed}）`,
+      `- **累计有效 Token**：\`${tel.tokens_card.total.toLocaleString()}\`（输入含缓存 ${tel.tokens_card.input_display.toLocaleString()} · 输出 ${tel.tokens_card.output_display.toLocaleString()} · 缓存命中率 **${tel.tokens_card.cache_hit_percent}%**）`,
+      `- **费用核算**：等效 API 估算 \`$${tel.cost_card.total_usd.toFixed(2)}\` · 已确认账单实付 \`$${tel.cost_card.confirmed_actual_usd.toFixed(2)}\``,
+      `- **智能体协作**：累计已完成任务 \`${succeededTasks}\` 项`,
+      '',
+      '## 2. 三大 AI 公司独立分栏统计',
+      '| 平台 / 公司 | 请求次数 | 累计 Token | 缓存命中率 | 等效估算 (USD) | 当前主额度已用 |',
+      '|---|---:|---:|---:|---:|---:|',
+      companyRows,
+      '',
+      '## 3. 主力模型消耗分布',
+      topModelsRows,
+      '',
+      '## 4. 额度水位与预警',
+      quotaSection,
+      '',
+      '## 5. 工作空间研发进度',
+      wsSection,
+    ].join('\n');
+
+    return {
+      title: `AI 使用日报 (${dateStr} · ${rangeLabel})`,
+      summary,
+      markdown,
+    };
+  }
+
+  /**
+   * Executes a single automation rule with A11 idempotency deduplication, cooldown guard,
+   * and mandatory approval gating for external agent task dispatch.
+   */
+  public executeAutomationRule(
+    ruleId: string,
+    opts: {
+      triggerSource: 'schedule' | 'catch_up' | 'event' | 'manual';
+      dedupKey?: string;
+      eventPayload?: Record<string, unknown>;
+      now?: Date;
+    },
+  ): { run: AutomationRunRecord; notification?: NotificationRecord; events: EventEnvelope[] } {
+    const rule = this.getAutomationRule(ruleId);
+    if (!rule) {
+      const err = new Error('AUTOMATION_RULE_NOT_FOUND');
+      (err as Error & { code?: string }).code = 'NOT_FOUND';
+      throw err;
+    }
+
+    const now = opts.now ?? new Date();
+    const nowIso = now.toISOString();
+    const defaultDedup =
+      opts.triggerSource === 'manual'
+        ? `manual:${rule.id}:${now.getTime()}`
+        : `${rule.id}:${opts.triggerSource}:${nowIso.slice(0, 13)}`;
+    const dedupKey = opts.dedupKey ?? defaultDedup;
+
+    // A11 Dedup check (non-manual runs never duplicate an already succeeded/awaiting_approval dedup_key)
+    if (opts.triggerSource !== 'manual') {
+      const dup = this.db
+        .prepare(
+          `SELECT id FROM automation_runs
+           WHERE rule_id = ? AND dedup_key = ? AND status IN ('succeeded', 'awaiting_approval')
+           LIMIT 1`,
+        )
+        .get(rule.id, dedupKey) as { id: string } | undefined;
+
+      if (dup) {
+        const skippedId = `arn_${crypto.randomBytes(5).toString('hex')}`;
+        const summary = `幂等去重保护：相同触发窗口 (${dedupKey}) 已执行过，跳过重复动作`;
+        this.db
+          .prepare(
+            `INSERT INTO automation_runs (
+              id, rule_id, rule_name, trigger_source, dedup_key, status,
+              summary, report_markdown, related_task_id, started_at, finished_at
+            ) VALUES (?, ?, ?, ?, ?, 'skipped_dedup', ?, NULL, NULL, ?, ?)`,
+          )
+          .run(skippedId, rule.id, rule.name, opts.triggerSource, dedupKey, summary, nowIso, nowIso);
+
+        const skippedRun = this.db
+          .prepare('SELECT * FROM automation_runs WHERE id = ?')
+          .get(skippedId) as AutomationRunRecord;
+        return { run: skippedRun, events: [] };
+      }
+
+      // Cooldown window check for non-manual triggers
+      if (rule.cooldown_minutes > 0 && rule.last_run_at) {
+        const elapsedMs = now.getTime() - Date.parse(rule.last_run_at);
+        if (elapsedMs >= 0 && elapsedMs < rule.cooldown_minutes * 60 * 1000) {
+          const skippedId = `arn_${crypto.randomBytes(5).toString('hex')}`;
+          const summary = `冷却期保护：距上次执行未满 ${rule.cooldown_minutes} 分钟，已跳过重复触发`;
+          this.db
+            .prepare(
+              `INSERT INTO automation_runs (
+                id, rule_id, rule_name, trigger_source, dedup_key, status,
+                summary, report_markdown, related_task_id, started_at, finished_at
+              ) VALUES (?, ?, ?, ?, ?, 'skipped_dedup', ?, NULL, NULL, ?, ?)`,
+            )
+            .run(skippedId, rule.id, rule.name, opts.triggerSource, dedupKey, summary, nowIso, nowIso);
+          const skippedRun = this.db
+            .prepare('SELECT * FROM automation_runs WHERE id = ?')
+            .get(skippedId) as AutomationRunRecord;
+          return { run: skippedRun, events: [] };
+        }
+      }
+    }
+
+    const events: EventEnvelope[] = [];
+    let status: AutomationRunRecord['status'] = 'succeeded';
+    let summary = '';
+    let reportMarkdown: string | null = null;
+    let relatedTaskId: string | null = null;
+    let createdNotif: NotificationRecord | undefined;
+
+    try {
+      if (rule.action_kind === 'generate_usage_report') {
+        const rangeCfg = rule.action_config.range;
+        const range: TimeRange =
+          rangeCfg === '7d' || rangeCfg === '30d' || rangeCfg === 'all' ? rangeCfg : '24h';
+        const rep = this.generateUsageReportMarkdown(range);
+        summary = rep.summary;
+        reportMarkdown = rep.markdown;
+        const n = this.createNotification({
+          severity: 'info',
+          category: 'report',
+          title: rep.title,
+          body: rep.summary,
+          reportMarkdown: rep.markdown,
+          sourceRuleId: rule.id,
+        });
+        createdNotif = n.notification;
+        events.push(n.event);
+      } else if (rule.action_kind === 'create_quota_alert') {
+        const threshold = Number(rule.trigger_config.threshold_percent ?? 80);
+        const providerFilter = String(rule.trigger_config.provider ?? 'all');
+        const quotas = this.listLatestQuotas().filter((q) => {
+          if (q.stale || q.percent_used === null) return false;
+          if (providerFilter !== 'all' && q.provider !== providerFilter) return false;
+          return q.percent_used >= threshold;
+        });
+
+        if (quotas.length === 0) {
+          summary = `额度巡检通过：当前无账号超过 ${threshold}% 预警线。`;
+        } else {
+          const lines = quotas.map(
+            (q) =>
+              `${q.provider.toUpperCase()} (${q.window_id}) 已使用 ${q.percent_used}%${
+                q.reset_at ? `，重置于 ${new Date(q.reset_at).toLocaleString()}` : ''
+              }`,
+          );
+          summary = `检测到 ${quotas.length} 项高水位额度：${lines.join('；')}`;
+          const maxPct = Math.max(...quotas.map((q) => q.percent_used ?? 0));
+          const n = this.createNotification({
+            severity: maxPct >= 95 ? 'error' : 'warning',
+            category: 'quota',
+            title: `AI 额度预警（最高已用 ${maxPct}%）`,
+            body: summary,
+            sourceRuleId: rule.id,
+          });
+          createdNotif = n.notification;
+          events.push(n.event);
+        }
+      } else if (rule.action_kind === 'summarize_run_result') {
+        const runId = typeof opts.eventPayload?.run_id === 'string' ? opts.eventPayload.run_id : null;
+        const targetRun = runId ? this.getRun(runId) : (this.listRuns(1)[0] ?? null);
+        if (!targetRun) {
+          summary = '当前暂无可归档的 Agent 运行记录。';
+        } else {
+          const task = this.getTask(targetRun.task_id);
+          const arts = this.listArtifacts(targetRun.task_id);
+          const isFailed = targetRun.status === 'failed';
+          summary = isFailed
+            ? `任务「${task?.title ?? targetRun.task_id}」执行失败 (exit=${targetRun.exit_code ?? 'N/A'})：${
+                targetRun.error_message ?? '请检查终端日志'
+              }`
+            : `任务「${task?.title ?? targetRun.task_id}」已完成（Agent: ${targetRun.agent_name}），产出 ${arts.length} 份版本化交接产物。`;
+          reportMarkdown =
+            arts.length > 0
+              ? `# 任务产物摘要：${task?.title ?? targetRun.task_id}\n\n- **Agent**：${targetRun.agent_name}\n- **SHA-256**：\`${arts[0]!.sha256}\`\n\n\`\`\`markdown\n${arts[0]!.content.slice(0, 4000)}\n\`\`\``
+              : null;
+          const n = this.createNotification({
+            severity: isFailed ? 'error' : 'success',
+            category: 'agent',
+            title: isFailed
+              ? `Agent 任务失败：${task?.title ?? targetRun.task_id}`
+              : `Agent 任务完成：${task?.title ?? targetRun.task_id}`,
+            body: summary,
+            reportMarkdown,
+            sourceRuleId: rule.id,
+          });
+          createdNotif = n.notification;
+          events.push(n.event);
+        }
+      } else if (rule.action_kind === 'snapshot_workspace_progress') {
+        const workspaces = this.listWorkspaces();
+        for (const ws of workspaces) {
+          this.indexWorkspace(ws.id);
+        }
+        const refreshed = this.listWorkspaces();
+        summary =
+          refreshed.length > 0
+            ? `已同步 ${refreshed.length} 个工作空间进度：${refreshed
+                .map((w) => `${w.name} (${w.progress.percent}%)`)
+                .join(' · ')}`
+            : '当前暂无已关联的工作空间。';
+        const n = this.createNotification({
+          severity: 'info',
+          category: 'workspace',
+          title: '项目工作空间进度巡检完成',
+          body: summary,
+          sourceRuleId: rule.id,
+        });
+        createdNotif = n.notification;
+        events.push(n.event);
+      } else if (rule.action_kind === 'dispatch_agent_task') {
+        // Security boundary: automated agent task dispatch MUST require explicit user approval!
+        const agents = this.listAgents();
+        const requestedAgentId =
+          typeof rule.action_config.agent_id === 'string' && rule.action_config.agent_id
+            ? rule.action_config.agent_id
+            : agents[0]?.id;
+        if (!requestedAgentId) {
+          status = 'failed';
+          summary = '未找到可用 Agent，无法创建待审批自动化任务。';
+        } else {
+          const goal =
+            typeof rule.action_config.goal === 'string' && rule.action_config.goal.trim()
+              ? rule.action_config.goal.trim()
+              : `由自动化规则「${rule.name}」触发的例行检查任务`;
+          const createdTask = this.createTask({
+            title: `[自动化待审批] ${rule.name}`,
+            goal,
+            agentId: requestedAgentId,
+            priority: 'normal',
+            requireApproval: true,
+            dependsOn: [],
+            autoQueue: true,
+          });
+          relatedTaskId = createdTask.task.id;
+          events.push(...createdTask.events);
+          status = 'awaiting_approval';
+          summary = `已创建受控 Agent 任务「${createdTask.task.title}」并进入人工待审批队列（未经批准不会执行外部命令）。`;
+          const n = this.createNotification({
+            severity: 'warning',
+            category: 'agent',
+            title: `自动化请求审批：${rule.name}`,
+            body: summary,
+            sourceRuleId: rule.id,
+          });
+          createdNotif = n.notification;
+          events.push(n.event);
+        }
+      }
+    } catch (err) {
+      status = 'failed';
+      summary = err instanceof Error ? err.message : String(err);
+    }
+
+    const finishedIso = new Date().toISOString();
+    const runId = `arn_${crypto.randomBytes(5).toString('hex')}`;
+    const nextRunAt = rule.enabled
+      ? this.computeNextScheduleIso(rule.trigger_kind, rule.trigger_config, now)
+      : null;
+
+    this.inTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO automation_runs (
+            id, rule_id, rule_name, trigger_source, dedup_key, status,
+            summary, report_markdown, related_task_id, started_at, finished_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          runId,
+          rule.id,
+          rule.name,
+          opts.triggerSource,
+          dedupKey,
+          status,
+          summary,
+          reportMarkdown,
+          relatedTaskId,
+          nowIso,
+          finishedIso,
+        );
+
+      this.db
+        .prepare(
+          `UPDATE automation_rules
+           SET last_run_at = ?, next_run_at = COALESCE(?, next_run_at), last_status = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nowIso, nextRunAt, status, finishedIso, rule.id);
+
+      events.push(
+        this.appendEvent({
+          type: 'automation.executed',
+          subject: { type: 'automation_rule', id: rule.id },
+          payload: { run_id: runId, status, trigger_source: opts.triggerSource, summary },
+        }),
+      );
+    });
+
+    const run = this.db.prepare('SELECT * FROM automation_runs WHERE id = ?').get(runId) as AutomationRunRecord;
+    return { run, ...(createdNotif ? { notification: createdNotif } : {}), events };
+  }
+
+  /**
+   * A11: Evaluates due scheduled rules and handles sleep/offline wake-up safely:
+   * - 'run_once' consolidates missed occurrences into a SINGLE catch-up run and advances next_run_at into the future.
+   * - 'skip' skips missed occurrences during sleep and advances next_run_at into the future.
+   */
+  public evaluateDueSchedules(now: Date = new Date()): {
+    runs: AutomationRunRecord[];
+    events: EventEnvelope[];
+  } {
+    const nowIso = now.toISOString();
+    const dueRules = this.listAutomationRules().filter(
+      (r) =>
+        r.enabled &&
+        (r.trigger_kind === 'schedule_daily' || r.trigger_kind === 'schedule_interval') &&
+        r.next_run_at !== null &&
+        r.next_run_at <= nowIso,
+    );
+
+    const runs: AutomationRunRecord[] = [];
+    const events: EventEnvelope[] = [];
+
+    for (const rule of dueRules) {
+      const dueMs = Date.parse(rule.next_run_at!);
+      const lagMs = now.getTime() - dueMs;
+      const isCatchUp = lagMs > 5 * 60 * 1000;
+      const futureNextIso = this.computeNextScheduleIso(rule.trigger_kind, rule.trigger_config, now);
+
+      if (isCatchUp && rule.catch_up_policy === 'skip') {
+        const skippedId = `arn_${crypto.randomBytes(5).toString('hex')}`;
+        const summary = `设备休眠/离线恢复：按 skip 策略跳过逾期计划 (${rule.next_run_at})，已对齐至下一未来周期`;
+        this.db
+          .prepare(
+            `INSERT INTO automation_runs (
+              id, rule_id, rule_name, trigger_source, dedup_key, status,
+              summary, report_markdown, related_task_id, started_at, finished_at
+            ) VALUES (?, ?, ?, 'catch_up', ?, 'skipped_dedup', ?, NULL, NULL, ?, ?)`,
+          )
+          .run(skippedId, rule.id, rule.name, `skip:${rule.id}:${rule.next_run_at}`, summary, nowIso, nowIso);
+        this.db
+          .prepare(
+            `UPDATE automation_rules SET next_run_at = ?, last_status = 'skipped_dedup', updated_at = ? WHERE id = ?`,
+          )
+          .run(futureNextIso, nowIso, rule.id);
+        const skippedRun = this.db
+          .prepare('SELECT * FROM automation_runs WHERE id = ?')
+          .get(skippedId) as AutomationRunRecord;
+        runs.push(skippedRun);
+        continue;
+      }
+
+      // Advance next_run_at first to prevent re-entrant firing, then execute at most ONCE!
+      this.db
+        .prepare('UPDATE automation_rules SET next_run_at = ?, updated_at = ? WHERE id = ?')
+        .run(futureNextIso, nowIso, rule.id);
+
+      const bucketKey =
+        rule.trigger_kind === 'schedule_daily' ? nowIso.slice(0, 10) : `${nowIso.slice(0, 16)}`;
+      const res = this.executeAutomationRule(rule.id, {
+        triggerSource: isCatchUp ? 'catch_up' : 'schedule',
+        dedupKey: `sched:${rule.id}:${bucketKey}`,
+        now,
+      });
+      runs.push(res.run);
+      events.push(...res.events);
+    }
+
+    return { runs, events };
   }
 
   public checkIdempotency(

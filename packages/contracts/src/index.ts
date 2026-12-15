@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const PROTOCOL_VERSION = 1 as const;
-export const APP_VERSION = '0.4.0' as const;
+export const APP_VERSION = '0.5.0' as const;
 
 export const ImplementationStatusSchema = z.enum([
   'implemented',
@@ -86,6 +86,9 @@ export const EventTypeSchema = z.enum([
   'approval.resolved',
   'model.updated',
   'prompt.updated',
+  'workspace.changed',
+  'context_manifest.created',
+  'automation.executed',
   'notification.created',
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
@@ -612,6 +615,8 @@ export const TaskRecordSchema = z.object({
   depends_on: z.array(z.string()),
   blocked_reason: z.string().nullable(),
   latest_run_id: z.string().nullable(),
+  workspace_id: z.string().nullable().optional(),
+  context_manifest_id: z.string().nullable().optional(),
   operation_digest: z.string(),
   created_at: z.string(),
   updated_at: z.string(),
@@ -626,6 +631,8 @@ export const CreateTaskInputSchema = z.object({
   priority: TaskPrioritySchema.default('normal'),
   require_approval: z.boolean().optional(),
   depends_on: z.array(z.string()).default([]),
+  workspace_id: z.string().nullable().optional(),
+  context_manifest_id: z.string().nullable().optional(),
   auto_queue: z.boolean().default(true),
 });
 export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
@@ -933,6 +940,196 @@ export interface TelemetryDashboardData {
   }>;
 }
 
+// ===== V0.5 Workspaces, Context Manifests, Automations & Notifications =====
+
+export const STANDARD_WORKSPACE_DOCS = [
+  'PROJECT.md',
+  'ARCHITECTURE.md',
+  'TASKS.md',
+  'CHANGELOG.md',
+  'DECISIONS.md',
+  'AGENTS.md',
+  'HANDOFF.md',
+  'README.md',
+] as const;
+
+export const WorkspaceDocRecordSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  doc_name: z.string(),
+  relative_path: z.string(),
+  exists_on_disk: z.boolean(),
+  size_bytes: z.number().int().nonnegative(),
+  sha256: z.string().nullable(),
+  content: z.string().nullable(),
+  last_modified_at: z.string().nullable(),
+  indexed_at: z.string(),
+});
+export type WorkspaceDocRecord = z.infer<typeof WorkspaceDocRecordSchema>;
+
+export const WorkspaceFileEntrySchema = z.object({
+  name: z.string(),
+  kind: z.enum(['file', 'directory']),
+  size_bytes: z.number().int().nonnegative().nullable(),
+});
+export type WorkspaceFileEntry = z.infer<typeof WorkspaceFileEntrySchema>;
+
+export const WorkspaceProgressSummarySchema = z.object({
+  completed_items: z.number().int().nonnegative(),
+  pending_items: z.number().int().nonnegative(),
+  percent: z.number().min(0).max(100),
+});
+export type WorkspaceProgressSummary = z.infer<typeof WorkspaceProgressSummarySchema>;
+
+export const WorkspaceRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  root_path: z.string(),
+  description: z.string().nullable(),
+  tech_stack: z.array(z.string()),
+  git_branch: z.string().nullable(),
+  progress: WorkspaceProgressSummarySchema,
+  doc_count: z.number().int().nonnegative(),
+  latest_manifest_version: z.number().int().nonnegative(),
+  last_indexed_at: z.string().nullable(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type WorkspaceRecord = z.infer<typeof WorkspaceRecordSchema>;
+
+export const CreateWorkspaceInputSchema = z.object({
+  name: z.string().min(1).max(100),
+  root_path: z.string().min(1).max(400),
+  description: z.string().max(400).nullable().optional(),
+  scaffold_missing_docs: z.boolean().default(false),
+});
+export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
+
+export const ContextManifestRecordSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  version: z.number().int().positive(),
+  included_docs: z.array(z.string()),
+  bundle_content: z.string(),
+  sha256: z.string(),
+  token_estimate: z.number().int().nonnegative(),
+  authorized_agents: z.array(z.string()),
+  created_at: z.string(),
+});
+export type ContextManifestRecord = z.infer<typeof ContextManifestRecordSchema>;
+
+export const CreateContextManifestInputSchema = z.object({
+  included_docs: z.array(z.string().min(1)).min(1),
+  authorized_agents: z.array(z.string()).default(['*']),
+  custom_instruction: z.string().max(2000).optional(),
+});
+export type CreateContextManifestInput = z.infer<typeof CreateContextManifestInputSchema>;
+
+export const AutomationTriggerKindSchema = z.enum([
+  'schedule_daily',
+  'schedule_interval',
+  'quota_threshold',
+  'agent_run_completed',
+  'agent_run_failed',
+  'workspace_progress',
+]);
+export type AutomationTriggerKind = z.infer<typeof AutomationTriggerKindSchema>;
+
+export const AutomationActionKindSchema = z.enum([
+  'generate_usage_report',
+  'create_quota_alert',
+  'summarize_run_result',
+  'snapshot_workspace_progress',
+  'dispatch_agent_task',
+]);
+export type AutomationActionKind = z.infer<typeof AutomationActionKindSchema>;
+
+export const CatchUpPolicySchema = z.enum(['run_once', 'skip']);
+export type CatchUpPolicy = z.infer<typeof CatchUpPolicySchema>;
+
+export const AutomationRunStatusSchema = z.enum([
+  'idle',
+  'succeeded',
+  'skipped_dedup',
+  'awaiting_approval',
+  'failed',
+]);
+export type AutomationRunStatus = z.infer<typeof AutomationRunStatusSchema>;
+
+export const AutomationRuleRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  enabled: z.boolean(),
+  trigger_kind: AutomationTriggerKindSchema,
+  trigger_config: z.record(z.unknown()),
+  action_kind: AutomationActionKindSchema,
+  action_config: z.record(z.unknown()),
+  require_approval: z.boolean(),
+  catch_up_policy: CatchUpPolicySchema,
+  cooldown_minutes: z.number().int().nonnegative(),
+  last_run_at: z.string().nullable(),
+  next_run_at: z.string().nullable(),
+  last_status: AutomationRunStatusSchema,
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type AutomationRuleRecord = z.infer<typeof AutomationRuleRecordSchema>;
+
+export const CreateAutomationRuleInputSchema = z.object({
+  name: z.string().min(1).max(120),
+  description: z.string().max(400).nullable().optional(),
+  enabled: z.boolean().default(true),
+  trigger_kind: AutomationTriggerKindSchema,
+  trigger_config: z.record(z.unknown()).default({}),
+  action_kind: AutomationActionKindSchema,
+  action_config: z.record(z.unknown()).default({}),
+  require_approval: z.boolean().default(false),
+  catch_up_policy: CatchUpPolicySchema.default('run_once'),
+  cooldown_minutes: z.number().int().min(0).max(10080).default(60),
+});
+export type CreateAutomationRuleInput = z.infer<typeof CreateAutomationRuleInputSchema>;
+
+export const UpdateAutomationRuleInputSchema = z.object({
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(400).nullable().optional(),
+  enabled: z.boolean().optional(),
+  trigger_config: z.record(z.unknown()).optional(),
+  action_config: z.record(z.unknown()).optional(),
+  require_approval: z.boolean().optional(),
+  catch_up_policy: CatchUpPolicySchema.optional(),
+  cooldown_minutes: z.number().int().min(0).max(10080).optional(),
+});
+export type UpdateAutomationRuleInput = z.infer<typeof UpdateAutomationRuleInputSchema>;
+
+export const AutomationRunRecordSchema = z.object({
+  id: z.string(),
+  rule_id: z.string(),
+  rule_name: z.string(),
+  trigger_source: z.enum(['schedule', 'catch_up', 'event', 'manual']),
+  dedup_key: z.string(),
+  status: z.enum(['succeeded', 'skipped_dedup', 'awaiting_approval', 'failed']),
+  summary: z.string(),
+  report_markdown: z.string().nullable(),
+  related_task_id: z.string().nullable(),
+  started_at: z.string(),
+  finished_at: z.string(),
+});
+export type AutomationRunRecord = z.infer<typeof AutomationRunRecordSchema>;
+
+export const NotificationRecordSchema = z.object({
+  id: z.string(),
+  severity: z.enum(['info', 'success', 'warning', 'error']),
+  category: z.enum(['quota', 'report', 'agent', 'workspace', 'system']),
+  title: z.string(),
+  body: z.string(),
+  report_markdown: z.string().nullable(),
+  is_read: z.boolean(),
+  source_rule_id: z.string().nullable(),
+  created_at: z.string(),
+});
+export type NotificationRecord = z.infer<typeof NotificationRecordSchema>;
+
 export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'kpi_summary', visible: true, order: 0 },
   { id: 'platform_status', visible: true, order: 1 },
@@ -946,13 +1143,13 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
     id: 'overview',
     status: 'implemented',
     target_version: 'V0.1',
-    note: '全局状态总览、真实用量指标与趋势图、实时事件流与自定义卡片布局已上线。',
+    note: '全局状态总览、三大公司独立遥测、紫色热力图与双环形分布图、实时事件流已上线。',
   },
   {
     id: 'usage',
     status: 'implemented',
     target_version: 'V0.2',
-    note: 'Provider Adapter 采集、本机 Claude Code 扫描、Token/费用分离核算、额度监控与导入已实现。',
+    note: '免 API Key 本机账号自动同步、Token/费用分离核算、5h/周额度监控与导入已实现。',
   },
   {
     id: 'agents',
@@ -964,7 +1161,7 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
     id: 'models',
     status: 'implemented',
     target_version: 'V0.4',
-    note: '跨平台模型目录、能力与价格版本管理、多模型横向对比及透明任务模型推荐已实现。',
+    note: '新一代模型目录与本机新模型自动发现、价格版本联动、多模型横向对比及透明场景推荐已实现。',
   },
   {
     id: 'prompts',
@@ -974,15 +1171,15 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
   },
   {
     id: 'automations',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.5',
-    note: '定时报告、额度预警与事件驱动自动化规则引擎计划在 V0.5 交付。',
+    note: '定时每日使用报告、额度阈值去重预警、Agent 终态通知、休眠恢复策略与审批保护已实现。',
   },
   {
     id: 'workspaces',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.5',
-    note: '项目文档索引与多 Agent 受控上下文清单共享计划在 V0.5 交付。',
+    note: '受控项目文档只读索引、进度解析、无损关联解除与多 Agent 版本化上下文清单共享已实现。',
   },
   {
     id: 'settings',

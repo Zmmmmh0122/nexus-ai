@@ -1,21 +1,27 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
 import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   APP_VERSION,
   CreateAgentInputSchema,
+  CreateAutomationRuleInputSchema,
   CreateChargeInputSchema,
   CreateConnectionInputSchema,
+  CreateContextManifestInputSchema,
   CreatePairingInputSchema,
   CreatePipelineInputSchema,
   CreatePromptInputSchema,
   CreateQuotaSnapshotInputSchema,
   CreateTaskInputSchema,
+  CreateWorkspaceInputSchema,
   MODULE_STATUS_MATRIX,
   ModelTaskScenarioSchema,
   PROTOCOL_VERSION,
   PairingDecisionInputSchema,
+  UpdateAutomationRuleInputSchema,
   UpdatePromptInputSchema,
   UpdateSettingsInputSchema,
   UpdateTaskInputSchema,
@@ -68,6 +74,12 @@ const DESKTOP_SCOPES = [
   'models.manage',
   'prompts.read',
   'prompts.manage',
+  'workspaces.read',
+  'workspaces.manage',
+  'automations.read',
+  'automations.manage',
+  'notifications.read',
+  'notifications.manage',
   'settings.read',
   'settings.write',
   'clients.manage',
@@ -110,6 +122,8 @@ export class NexusService {
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WsClientSession>();
   private unsubscribeBus: (() => void) | null = null;
+  private schedulerTimer: NodeJS.Timeout | null = null;
+  private inAutomationHook = false;
 
   constructor(options: NexusServiceOptions = {}) {
     this.instanceId = `svc_${crypto.randomBytes(6).toString('hex')}`;
@@ -192,6 +206,7 @@ export class NexusService {
 
     this.unsubscribeBus = this.eventBus.subscribe((event) => {
       this.broadcastEvent(event);
+      this.handleEventDrivenAutomations(event);
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -229,10 +244,34 @@ export class NexusService {
     });
 
     if (this.autoDiscoverLocal) {
+      try {
+        if (this.storage.listWorkspaces().length === 0 && fs.existsSync(path.join(process.cwd(), 'PROJECT.md'))) {
+          const wsCreated = this.storage.createWorkspace(
+            {
+              name: 'Nexus AI（智枢）',
+              root_path: process.cwd(),
+              description: '本机当前智枢工程工作空间（自动只读关联）',
+              scaffold_missing_docs: false,
+            },
+            'cli_desktop_primary',
+            'boot_workspace_autodiscover',
+          );
+          this.eventBus.publish(wsCreated.event);
+        }
+      } catch (err) {
+        this.logger.warn('workspace', `Initial workspace auto-link skipped: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
       void this.discoverAndSyncLocalAccounts('cli_desktop_primary', 'boot_autodiscover').catch((err) => {
         this.logger.warn('autodiscover', `Initial local account scan skipped: ${err instanceof Error ? err.message : String(err)}`);
       });
     }
+
+    this.runScheduledAutomationsTick();
+    this.schedulerTimer = setInterval(() => {
+      this.runScheduledAutomationsTick();
+    }, 30_000);
+    this.schedulerTimer.unref();
 
     return { host: this.host, port: this.boundPort, desktopToken: this.desktopToken };
   }
@@ -342,6 +381,11 @@ export class NexusService {
   }
 
   public async stop(): Promise<void> {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+
     await this.runtime.shutdownAll();
 
     if (this.unsubscribeBus) {
@@ -375,6 +419,90 @@ export class NexusService {
       if (session.ws.readyState === session.ws.OPEN && session.client.scopes.includes('events.subscribe')) {
         session.ws.send(message);
       }
+    }
+  }
+
+  private runScheduledAutomationsTick(now?: Date): void {
+    if (this.inAutomationHook) return;
+    this.inAutomationHook = true;
+    try {
+      const { events } = this.storage.evaluateDueSchedules(now);
+      for (const ev of events) {
+        this.broadcastEvent(ev);
+      }
+    } catch (err) {
+      this.logger.warn('automations', `Scheduled evaluation warning: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.inAutomationHook = false;
+    }
+  }
+
+  private handleEventDrivenAutomations(event: EventEnvelope): void {
+    // A11 Loop Guard: Never allow automation output events to re-trigger automation rules!
+    if (this.inAutomationHook) return;
+    if (
+      event.type === 'notification.created' ||
+      event.type === 'automation.executed' ||
+      event.type === 'service.started' ||
+      event.type === 'run.log_appended'
+    ) {
+      return;
+    }
+
+    this.inAutomationHook = true;
+    try {
+      const enabledRules = this.storage.listAutomationRules().filter((r) => r.enabled);
+      const emitted: EventEnvelope[] = [];
+
+      if (event.type === 'quota.changed') {
+        const quotas = this.storage.listLatestQuotas().filter((q) => !q.stale && q.percent_used !== null);
+        for (const rule of enabledRules.filter((r) => r.trigger_kind === 'quota_threshold')) {
+          const threshold = Number(rule.trigger_config.threshold_percent ?? 80);
+          const providerFilter = String(rule.trigger_config.provider ?? 'all');
+          const breaching = quotas.filter(
+            (q) =>
+              (providerFilter === 'all' || q.provider === providerFilter) &&
+              (q.percent_used ?? 0) >= threshold,
+          );
+          if (breaching.length > 0) {
+            const breachSig = breaching
+              .map((q) => `${q.account_id}:${q.window_id}:${q.reset_at ?? new Date().toISOString().slice(0, 10)}`)
+              .sort()
+              .join('|');
+            const res = this.storage.executeAutomationRule(rule.id, {
+              triggerSource: 'event',
+              dedupKey: `quota:${rule.id}:${breachSig}`,
+            });
+            emitted.push(...res.events);
+          }
+        }
+      } else if (event.type === 'run.finished') {
+        const runStatus = String(event.payload.status ?? '');
+        const targetTrigger =
+          runStatus === 'succeeded'
+            ? 'agent_run_completed'
+            : runStatus === 'failed'
+              ? 'agent_run_failed'
+              : null;
+        if (targetTrigger) {
+          for (const rule of enabledRules.filter((r) => r.trigger_kind === targetTrigger)) {
+            const res = this.storage.executeAutomationRule(rule.id, {
+              triggerSource: 'event',
+              dedupKey: `run:${rule.id}:${event.subject.id}`,
+              eventPayload: { run_id: event.subject.id, ...event.payload },
+            });
+            emitted.push(...res.events);
+          }
+        }
+      }
+
+      for (const ev of emitted) {
+        this.broadcastEvent(ev);
+      }
+    } catch (err) {
+      this.logger.warn('automations', `Event automation warning: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.inAutomationHook = false;
     }
   }
 
@@ -1256,6 +1384,8 @@ export class NexusService {
             priority: d.priority,
             requireApproval: d.require_approval,
             dependsOn: d.depends_on,
+            workspaceId: d.workspace_id ?? null,
+            contextManifestId: d.context_manifest_id ?? null,
             autoQueue: d.auto_queue,
           });
           for (const ev of result.events) this.eventBus.publish(ev);
@@ -1678,6 +1808,290 @@ export class NexusService {
         return;
       }
 
+      // ===== V0.5 Workspaces, Context Manifests, Automations & Notifications =====
+
+      if (method === 'GET' && pathname === '/v1/workspaces') {
+        if (!this.requireScope(client, 'workspaces.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listWorkspaces() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/workspaces') {
+        if (!this.requireScope(client, 'workspaces.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateWorkspaceInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid workspace input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        try {
+          const created = this.storage.createWorkspace(parsed.data, client.client_id, requestId);
+          this.eventBus.publish(created.event);
+          this.logger.info('workspaces', `Linked workspace ${created.workspace.name} (${created.workspace.root_path})`, {
+            request_id: requestId,
+          });
+          this.sendJson(
+            res,
+            201,
+            { workspace: created.workspace, scaffolded_docs: created.scaffolded_docs },
+            requestId,
+          );
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, 422, code, err instanceof Error ? err.message : 'Workspace link failed', requestId);
+        }
+        return;
+      }
+
+      const wsIndexMatch = pathname.match(/^\/v1\/workspaces\/([^/]+)\/index$/);
+      if (method === 'POST' && wsIndexMatch) {
+        if (!this.requireScope(client, 'workspaces.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.manage scope', requestId);
+          return;
+        }
+        try {
+          const indexed = this.storage.indexWorkspace(wsIndexMatch[1]!);
+          this.eventBus.publish(indexed.event);
+          this.sendJson(res, 200, { workspace: indexed.workspace, documents: indexed.documents }, requestId);
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, code === 'NOT_FOUND' ? 404 : 422, code, err instanceof Error ? err.message : 'Index failed', requestId);
+        }
+        return;
+      }
+
+      const wsScaffoldMatch = pathname.match(/^\/v1\/workspaces\/([^/]+)\/scaffold$/);
+      if (method === 'POST' && wsScaffoldMatch) {
+        if (!this.requireScope(client, 'workspaces.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.manage scope', requestId);
+          return;
+        }
+        try {
+          const resScaf = this.storage.scaffoldWorkspaceDocs(wsScaffoldMatch[1]!, client.client_id, requestId);
+          this.eventBus.publish(resScaf.event);
+          this.sendJson(
+            res,
+            200,
+            { created_files: resScaf.created_files, workspace: resScaf.workspace, documents: resScaf.documents },
+            requestId,
+          );
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, code === 'NOT_FOUND' ? 404 : 422, code, err instanceof Error ? err.message : 'Scaffold failed', requestId);
+        }
+        return;
+      }
+
+      const wsManifestMatch = pathname.match(/^\/v1\/workspaces\/([^/]+)\/manifests$/);
+      if (method === 'POST' && wsManifestMatch) {
+        if (!this.requireScope(client, 'workspaces.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateContextManifestInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid manifest input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        try {
+          const created = this.storage.createContextManifest(wsManifestMatch[1]!, parsed.data);
+          this.eventBus.publish(created.event);
+          this.sendJson(res, 201, created.manifest, requestId);
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, code === 'NOT_FOUND' ? 404 : 422, code, err instanceof Error ? err.message : 'Manifest build failed', requestId);
+        }
+        return;
+      }
+
+      const wsDetailMatch = pathname.match(/^\/v1\/workspaces\/([^/]+)$/);
+      if (method === 'GET' && wsDetailMatch) {
+        if (!this.requireScope(client, 'workspaces.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.read scope', requestId);
+          return;
+        }
+        const detail = this.storage.getWorkspaceDetail(wsDetailMatch[1]!);
+        if (!detail) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Workspace not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, detail, requestId);
+        return;
+      }
+
+      if (method === 'DELETE' && wsDetailMatch) {
+        if (!this.requireScope(client, 'workspaces.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing workspaces.manage scope', requestId);
+          return;
+        }
+        const removed = this.storage.removeWorkspace(wsDetailMatch[1]!, client.client_id, requestId);
+        if (!removed) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Workspace not found', requestId);
+          return;
+        }
+        this.eventBus.publish(removed.event);
+        this.logger.info('workspaces', `Unlinked workspace (${removed.root_path}) without deleting project files`, {
+          request_id: requestId,
+        });
+        this.sendJson(res, 200, { unlinked: true, disk_files_deleted: false, root_path: removed.root_path }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/automations/rules') {
+        if (!this.requireScope(client, 'automations.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listAutomationRules() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/automations/rules') {
+        if (!this.requireScope(client, 'automations.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateAutomationRuleInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid automation rule input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const rule = this.storage.createAutomationRule(parsed.data);
+        this.sendJson(res, 201, rule, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/automations/evaluate') {
+        if (!this.requireScope(client, 'automations.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.manage scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req).catch(() => ({}))) as { now_iso?: string };
+        const evalNow = raw.now_iso ? new Date(raw.now_iso) : new Date();
+        const { runs, events } = this.storage.evaluateDueSchedules(evalNow);
+        for (const ev of events) this.eventBus.publish(ev);
+        this.sendJson(res, 200, { evaluated_at: evalNow.toISOString(), runs }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/automations/runs') {
+        if (!this.requireScope(client, 'automations.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listAutomationRuns(60) }, requestId);
+        return;
+      }
+
+      const runRuleMatch = pathname.match(/^\/v1\/automations\/rules\/([^/]+)\/run$/);
+      if (method === 'POST' && runRuleMatch) {
+        if (!this.requireScope(client, 'automations.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.manage scope', requestId);
+          return;
+        }
+        try {
+          const result = this.storage.executeAutomationRule(runRuleMatch[1]!, { triggerSource: 'manual' });
+          for (const ev of result.events) this.eventBus.publish(ev);
+          this.sendJson(res, 200, { run: result.run, notification: result.notification ?? null }, requestId);
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, code === 'NOT_FOUND' ? 404 : 422, code, err instanceof Error ? err.message : 'Run failed', requestId);
+        }
+        return;
+      }
+
+      const ruleIdMatch = pathname.match(/^\/v1\/automations\/rules\/([^/]+)$/);
+      if (method === 'PATCH' && ruleIdMatch) {
+        if (!this.requireScope(client, 'automations.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = UpdateAutomationRuleInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid rule update', requestId);
+          return;
+        }
+        const updated = this.storage.updateAutomationRule(ruleIdMatch[1]!, parsed.data);
+        if (!updated) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Automation rule not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, updated, requestId);
+        return;
+      }
+
+      if (method === 'DELETE' && ruleIdMatch) {
+        if (!this.requireScope(client, 'automations.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing automations.manage scope', requestId);
+          return;
+        }
+        const ok = this.storage.deleteAutomationRule(ruleIdMatch[1]!);
+        if (!ok) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Automation rule not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { deleted: true }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/notifications') {
+        if (!this.requireScope(client, 'notifications.read') && !this.requireScope(client, 'overview.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing notifications.read scope', requestId);
+          return;
+        }
+        const unreadOnly = url.searchParams.get('unread_only') === 'true';
+        this.sendJson(
+          res,
+          200,
+          {
+            items: this.storage.listNotifications({ unreadOnly, limit: 60 }),
+            unread_count: this.storage.getUnreadNotificationCount(),
+          },
+          requestId,
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/notifications/read-all') {
+        if (!this.requireScope(client, 'notifications.manage') && !this.requireScope(client, 'settings.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing notifications.manage scope', requestId);
+          return;
+        }
+        const marked = this.storage.markAllNotificationsRead();
+        this.sendJson(res, 200, { marked_read: marked }, requestId);
+        return;
+      }
+
+      const notifReadMatch = pathname.match(/^\/v1\/notifications\/([^/]+)\/read$/);
+      if (method === 'POST' && notifReadMatch) {
+        if (!this.requireScope(client, 'notifications.manage') && !this.requireScope(client, 'settings.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing notifications.manage scope', requestId);
+          return;
+        }
+        const ok = this.storage.markNotificationRead(notifReadMatch[1]!);
+        if (!ok) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Notification not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { read: true }, requestId);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/v1/settings') {
         if (!this.requireScope(client, 'settings.read')) {
           this.sendError(res, 403, 'FORBIDDEN', 'Missing settings.read scope', requestId);
@@ -1852,6 +2266,9 @@ export class NexusService {
             schema_version: this.storage.getSchemaVersion(),
             settings: this.storage.getSettings(),
             connections: this.storage.listConnections(),
+            workspaces: this.storage.listWorkspaces(),
+            automation_rules: this.storage.listAutomationRules(),
+            prompts: this.storage.listPrompts(),
             clients: this.storage.listClients().map((c) => ({
               client_id: c.client_id,
               kind: c.kind,

@@ -18,14 +18,16 @@ Nexus AI（智枢）是一个面向个人用户的 Local-first 跨平台 AI 控�
 nexus-ai/
 ├── packages/
 │   ├── contracts/         # 共享 Zod Schema、DTO、协议版本、错误码、事件信封
-│   ├── storage/           # SQLite (WAL) 持久化、版本化迁移、仓储与事务发件箱
+│   ├── storage/           # SQLite (WAL) V1–V7 持久化、核算引擎、工作空间与自动化仓储
+│   ├── providers/         # 免 API Key 本机账号采集 (.codex / .gemini / .claude) 与 API 适配器
+│   ├── agent-runtime/     # 本机 CLI 智能体探测、stdin 安全传参与进程树监管
 │   └── platform-windows/  # Windows 用户目录、DPAPI 凭据保护与运行时发现文件
 ├── apps/
-│   ├── service/           # 本地后台服务 (127.0.0.1 HTTP + WebSocket + Event Bus)
-│   ├── desktop/           # Electron + React + TypeScript + Tailwind CSS 桌面端
+│   ├── service/           # 本地后台服务 (127.0.0.1 HTTP + WebSocket + Event Bus + Scheduler)
+│   ├── desktop/           # Electron + React 19 + TypeScript + Tailwind CSS v4 桌面端
 │   ├── extension/         # Chrome / Edge Manifest V3 浏览器扩展
 │   └── native-host/       # 扩展 Native Messaging 本地通信桥
-└── tests/                 # 自动化单元测试与服务集成测试
+└── tests/                 # V0.1–V0.5 自动化单元与集成验收测试 (19/19)
 ```
 
 ## 快速启动
@@ -34,16 +36,16 @@ nexus-ai/
 # 安装依赖
 npm.cmd install
 
-# 运行自动化测试
+# 运行全量自动化验收测试
 npm.cmd test
 
-# 启动本地后台服务
-npm.cmd run dev:service
+# 构建前端生产包
+npm.cmd run build:renderer --workspace=@nexus-ai/desktop
 
-# 启动桌面应用（开发模式）
-npm.cmd run dev:desktop
+# 一键启动桌面端（自动拉起本地 SQLite 后台服务，也可直接双击桌面「Nexus AI（智枢）.lnk」）
+npm.cmd run start:electron --workspace=@nexus-ai/desktop
 ```
 
 ## 当前阶段
 
-- **V0.1 — Foundation**：建设中（基础服务、SQLite、认证通信、事件总线、Electron 桌面端八模块导航与系统设置、Chrome/Edge 扩展及 Native Messaging 桥）。
+- **V0.5 — Workspace & Automation（已完成）**：八大核心模块（`Overview` · `Usage` · `Agents` · `Models` · `Prompts` · `Workspaces` · `Automations` · `Settings`）已全部上线并通过自动化测试；下一阶段为 **V1.0 — Stable Release**（端到端打磨、数据导入恢复闭环与 Windows 安装包打包）。

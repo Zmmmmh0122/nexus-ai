@@ -2,20 +2,27 @@ import type {
   AgentRecord,
   ApprovalRecord,
   ArtifactRecord,
+  AutomationRuleRecord,
+  AutomationRunRecord,
   ChargeRecord,
   ClientRecord,
   ConnectionRecord,
+  ContextManifestRecord,
   CreateAgentInput,
+  CreateAutomationRuleInput,
   CreateChargeInput,
   CreateConnectionInput,
+  CreateContextManifestInput,
   CreatePipelineInput,
   CreatePromptInput,
   CreateQuotaSnapshotInput,
   CreateTaskInput,
+  CreateWorkspaceInput,
   EventEnvelope,
   LogEntry,
   ModelCatalogRecord,
   ModelTaskScenario,
+  NotificationRecord,
   OverviewSnapshot,
   PairingRequestRecord,
   PriceVersion,
@@ -29,11 +36,15 @@ import type {
   TaskRecord,
   TelemetryDashboardData,
   TimeRange,
+  UpdateAutomationRuleInput,
   UpdatePromptInput,
   UpdateSettingsInput,
   UpdateTaskInput,
   UpsertModelInput,
   UsageSummary,
+  WorkspaceDocRecord,
+  WorkspaceFileEntry,
+  WorkspaceRecord,
 } from '@nexus-ai/contracts';
 
 export interface NexusBridge {
@@ -122,6 +133,35 @@ export interface NexusBridge {
     draft: string,
     targetModelFamily: 'general' | 'claude' | 'gpt' | 'gemini' | 'reasoning',
   ) => Promise<{ optimized: string; improvements: string[]; mode: string }>;
+  // V0.5 Workspaces, Automations & Notifications
+  pickDirectory: () => Promise<string | null>;
+  listWorkspaces: () => Promise<{ items: WorkspaceRecord[] }>;
+  createWorkspace: (payload: CreateWorkspaceInput) => Promise<{ workspace: WorkspaceRecord; scaffolded_docs: string[] }>;
+  getWorkspaceDetail: (id: string) => Promise<{
+    workspace: WorkspaceRecord;
+    documents: WorkspaceDocRecord[];
+    manifests: ContextManifestRecord[];
+    top_files: WorkspaceFileEntry[];
+    tasks: TaskRecord[];
+  }>;
+  indexWorkspace: (id: string) => Promise<{ workspace: WorkspaceRecord; documents: WorkspaceDocRecord[] }>;
+  scaffoldWorkspaceDocs: (id: string) => Promise<{
+    created_files: string[];
+    workspace: WorkspaceRecord;
+    documents: WorkspaceDocRecord[];
+  }>;
+  createContextManifest: (id: string, payload: CreateContextManifestInput) => Promise<ContextManifestRecord>;
+  removeWorkspace: (id: string) => Promise<{ unlinked: boolean; disk_files_deleted: boolean; root_path: string }>;
+  listAutomationRules: () => Promise<{ items: AutomationRuleRecord[] }>;
+  createAutomationRule: (payload: CreateAutomationRuleInput) => Promise<AutomationRuleRecord>;
+  updateAutomationRule: (id: string, payload: UpdateAutomationRuleInput) => Promise<AutomationRuleRecord>;
+  deleteAutomationRule: (id: string) => Promise<{ deleted: boolean }>;
+  runAutomationRule: (id: string) => Promise<{ run: AutomationRunRecord; notification: NotificationRecord | null }>;
+  evaluateAutomations: () => Promise<{ evaluated_at: string; runs: AutomationRunRecord[] }>;
+  listAutomationRuns: () => Promise<{ items: AutomationRunRecord[] }>;
+  listNotifications: (unreadOnly?: boolean) => Promise<{ items: NotificationRecord[]; unread_count: number }>;
+  markNotificationRead: (id: string) => Promise<{ read: boolean }>;
+  markAllNotificationsRead: () => Promise<{ marked_read: number }>;
   onEvent: (callback: (msg: { kind: string; data?: EventEnvelope }) => void) => () => void;
 }
 
@@ -263,6 +303,37 @@ const browserFallbackBridge: NexusBridge = {
       method: 'POST',
       body: JSON.stringify({ draft, target_model_family: targetModelFamily }),
     }),
+  pickDirectory: async () => null,
+  listWorkspaces: () => browserFetch('/v1/workspaces'),
+  createWorkspace: (payload) => browserFetch('/v1/workspaces', { method: 'POST', body: JSON.stringify(payload) }),
+  getWorkspaceDetail: (id) => browserFetch(`/v1/workspaces/${encodeURIComponent(id)}`),
+  indexWorkspace: (id) => browserFetch(`/v1/workspaces/${encodeURIComponent(id)}/index`, { method: 'POST' }),
+  scaffoldWorkspaceDocs: (id) => browserFetch(`/v1/workspaces/${encodeURIComponent(id)}/scaffold`, { method: 'POST' }),
+  createContextManifest: (id, payload) =>
+    browserFetch(`/v1/workspaces/${encodeURIComponent(id)}/manifests`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  removeWorkspace: (id) => browserFetch(`/v1/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listAutomationRules: () => browserFetch('/v1/automations/rules'),
+  createAutomationRule: (payload) =>
+    browserFetch('/v1/automations/rules', { method: 'POST', body: JSON.stringify(payload) }),
+  updateAutomationRule: (id, payload) =>
+    browserFetch(`/v1/automations/rules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteAutomationRule: (id) =>
+    browserFetch(`/v1/automations/rules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runAutomationRule: (id) =>
+    browserFetch(`/v1/automations/rules/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  evaluateAutomations: () => browserFetch('/v1/automations/evaluate', { method: 'POST', body: '{}' }),
+  listAutomationRuns: () => browserFetch('/v1/automations/runs'),
+  listNotifications: (unreadOnly) =>
+    browserFetch(`/v1/notifications${unreadOnly ? '?unread_only=true' : ''}`),
+  markNotificationRead: (id) =>
+    browserFetch(`/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' }),
+  markAllNotificationsRead: () => browserFetch('/v1/notifications/read-all', { method: 'POST' }),
   onEvent: () => () => {},
 };
 

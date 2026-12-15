@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -361,6 +361,91 @@ function registerIpcHandlers() {
         body: JSON.stringify({ draft, target_model_family: targetModelFamily }),
       }),
     ),
+  );
+
+  // V0.5 Workspaces, Automations & Notifications IPC
+  ipcMain.handle(
+    'nexus:dialog:pickDirectory',
+    guard(async () => {
+      if (!mainWindow) return null;
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: '选择项目根目录关联到智枢工作空间（只读索引，绝不删除现有文件）',
+        properties: ['openDirectory'],
+      });
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) return null;
+      return result.filePaths[0];
+    }),
+  );
+  ipcMain.handle('nexus:workspaces:list', guard(() => serviceFetch('/v1/workspaces')));
+  ipcMain.handle(
+    'nexus:workspaces:create',
+    guard((payload) => serviceFetch('/v1/workspaces', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:workspaces:detail',
+    guard((id) => serviceFetch(`/v1/workspaces/${encodeURIComponent(id)}`)),
+  );
+  ipcMain.handle(
+    'nexus:workspaces:index',
+    guard((id) => serviceFetch(`/v1/workspaces/${encodeURIComponent(id)}/index`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:workspaces:scaffold',
+    guard((id) => serviceFetch(`/v1/workspaces/${encodeURIComponent(id)}/scaffold`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:workspaces:createManifest',
+    guard((id, payload) =>
+      serviceFetch(`/v1/workspaces/${encodeURIComponent(id)}/manifests`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:workspaces:remove',
+    guard((id) => serviceFetch(`/v1/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+
+  ipcMain.handle('nexus:automations:listRules', guard(() => serviceFetch('/v1/automations/rules')));
+  ipcMain.handle(
+    'nexus:automations:createRule',
+    guard((payload) => serviceFetch('/v1/automations/rules', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:automations:updateRule',
+    guard((id, payload) =>
+      serviceFetch(`/v1/automations/rules/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:automations:deleteRule',
+    guard((id) => serviceFetch(`/v1/automations/rules/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  ipcMain.handle(
+    'nexus:automations:runRule',
+    guard((id) => serviceFetch(`/v1/automations/rules/${encodeURIComponent(id)}/run`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:automations:evaluate',
+    guard(() => serviceFetch('/v1/automations/evaluate', { method: 'POST', body: '{}' })),
+  );
+  ipcMain.handle('nexus:automations:listRuns', guard(() => serviceFetch('/v1/automations/runs')));
+
+  ipcMain.handle(
+    'nexus:notifications:list',
+    guard((unreadOnly) => serviceFetch(`/v1/notifications${unreadOnly ? '?unread_only=true' : ''}`)),
+  );
+  ipcMain.handle(
+    'nexus:notifications:markRead',
+    guard((id) => serviceFetch(`/v1/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:notifications:markAllRead',
+    guard(() => serviceFetch('/v1/notifications/read-all', { method: 'POST' })),
   );
 }
 

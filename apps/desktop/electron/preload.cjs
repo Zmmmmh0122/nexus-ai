@@ -56,6 +56,25 @@ contextBridge.exposeInMainWorld('nexus', {
   deletePrompt: (id) => ipcRenderer.invoke('nexus:prompts:delete', id),
   renderPrompt: (id, values) => ipcRenderer.invoke('nexus:prompts:render', id, values),
   optimizePrompt: (draft, targetModelFamily) => ipcRenderer.invoke('nexus:prompts:optimize', draft, targetModelFamily),
+  // V0.5 Workspaces, Automations & Notifications
+  pickDirectory: () => ipcRenderer.invoke('nexus:dialog:pickDirectory'),
+  listWorkspaces: () => ipcRenderer.invoke('nexus:workspaces:list'),
+  createWorkspace: (payload) => ipcRenderer.invoke('nexus:workspaces:create', payload),
+  getWorkspaceDetail: (id) => ipcRenderer.invoke('nexus:workspaces:detail', id),
+  indexWorkspace: (id) => ipcRenderer.invoke('nexus:workspaces:index', id),
+  scaffoldWorkspaceDocs: (id) => ipcRenderer.invoke('nexus:workspaces:scaffold', id),
+  createContextManifest: (id, payload) => ipcRenderer.invoke('nexus:workspaces:createManifest', id, payload),
+  removeWorkspace: (id) => ipcRenderer.invoke('nexus:workspaces:remove', id),
+  listAutomationRules: () => ipcRenderer.invoke('nexus:automations:listRules'),
+  createAutomationRule: (payload) => ipcRenderer.invoke('nexus:automations:createRule', payload),
+  updateAutomationRule: (id, payload) => ipcRenderer.invoke('nexus:automations:updateRule', id, payload),
+  deleteAutomationRule: (id) => ipcRenderer.invoke('nexus:automations:deleteRule', id),
+  runAutomationRule: (id) => ipcRenderer.invoke('nexus:automations:runRule', id),
+  evaluateAutomations: () => ipcRenderer.invoke('nexus:automations:evaluate'),
+  listAutomationRuns: () => ipcRenderer.invoke('nexus:automations:listRuns'),
+  listNotifications: (unreadOnly) => ipcRenderer.invoke('nexus:notifications:list', unreadOnly),
+  markNotificationRead: (id) => ipcRenderer.invoke('nexus:notifications:markRead', id),
+  markAllNotificationsRead: () => ipcRenderer.invoke('nexus:notifications:markAllRead'),
   onEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('nexus:event', listener);

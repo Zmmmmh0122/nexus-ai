@@ -2,6 +2,20 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.5.0] - 2026-12-15
+
+### Added
+- **上线项目工作空间（Nexus Workspaces）与多 Agent 上下文共享中心**：
+  - 新增 SQLite V7 迁移（`workspaces`、`workspace_documents`、`context_manifests` 及任务 `workspace_id` / `context_manifest_id` 关联）。
+  - 实现受控目录校验与隐私过滤（自动排除 `.env*`、`*.key`、`*.pem` 等密钥文件），只读索引 `PROJECT.md` / `ARCHITECTURE.md` / `TASKS.md` / `CHANGELOG.md` / `DECISIONS.md` / `AGENTS.md` / `HANDOFF.md` / `README.md`，自动识别技术栈、Git 分支并解析 `TASKS.md` 真实完成进度。
+  - 支持 `flag: 'wx'` 安全补齐缺失标准文档（绝不覆盖已有文件），移除工作空间仅解除智枢数据库关联、100% 保留磁盘文件（A12）。
+  - 支持构建带 SHA-256 指纹与 Agent 授权白名单（`*` 或指定 Agent）的版本化 `ContextManifest`，支持一键复制跨平台上下文包或直接携带上下文派发受管 Agent 任务。
+- **上线自动化与通知日报中心（Nexus Automations & Notification Center）**：
+  - 新增 `automation_rules`、`automation_runs`、`notifications` 表及本地定时/事件双驱动调度器，内置 4 条开箱即用规则（每日 AI 使用与费用日报、80% 订阅额度去重预警、Agent 失败提醒、Agent 完成结果归档）。
+  - 实现 `dedup_key` + `cooldown_minutes` 幂等去重、Loop Guard 防递归死循环、设备休眠唤醒恢复策略（`run_once` 合并单次补跑 / `skip` 跳过逾期 A11），且自动派发 Agent 任务强制进入人工待审批队列。
+  - 上线 `WorkspacesView.tsx`、`AutomationsView.tsx` 及侧边栏/顶栏实时未读通知角标，**八大核心模块全部正式点亮**。
+- 新增 `tests/v0_5_workspace_automation.test.ts`（覆盖 A11、A12 及多 Agent 上下文授权注入，全仓库 5 套测试文件共 19/19 用例全部通过）。
+
 ## [0.4.3] - 2026-12-15
 
 ### Changed
