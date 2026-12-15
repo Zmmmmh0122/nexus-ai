@@ -2,6 +2,18 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- 新增 `@nexus-ai/providers` 平台适配器框架：支持 **Claude Code 本机 JSONL 日志扫描**、**OpenRouter 真实 Key 额度同步**、**OpenAI / Anthropic / Gemini / DeepSeek / 自定义兼容端点只读连接探测**，以及 **官方 JSON / CSV 去重导入**。
+- 新增 `@nexus-ai/storage` V2 数据库迁移（`accounts`、`usage_facts`、`charges`、`quota_snapshots`、`price_versions`）及精确核算引擎：
+  - 遵循 Token 包含语义（`cache: included_in_input` 不重复累加，缺失推理量保持未知）。
+  - 严格分离已确认实付（订阅 + API 账单 + 退款）与模型估算费用，按币种分列不混加。
+  - 多窗口（5h / 周 / 月）额度独立监控、消耗速率与耗尽预测（过期快照自动停止预测）。
+- 新增本地服务 `/v1/connections`、`/v1/usage/summary`、`/v1/usage/import`、`/v1/charges`、`/v1/quotas`、`/v1/prices` 接口，API Key 经 Windows DPAPI 加密保管。
+- 上线桌面端 **Usage（用量分析）** 完整交互界面与 **Overview（智枢总览）** 真实数据及 SVG 柱状趋势图。
+- 新增 `tests/v0_2_usage_intelligence.test.ts`，覆盖 A02–A05 及 Claude Code 适配器（全部 9/9 测试通过）。
+
 ## [0.1.0] - 2026-12-15
 
 ### Fixed

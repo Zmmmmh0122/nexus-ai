@@ -4,16 +4,30 @@ import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   DEFAULT_DASHBOARD_CARDS,
+  type ChargeRecord,
   type ClientKind,
   type ClientRecord,
+  type ConnectionCapabilities,
+  type ConnectionRecord,
+  type CreateChargeInput,
+  type CreateQuotaSnapshotInput,
+  type CurrencyCostSummary,
   type EventEnvelope,
   type EventType,
+  type Measurement,
   type PairingRequestRecord,
+  type PriceVersion,
+  type ProviderId,
+  type QuotaSnapshotRecord,
   type Settings,
+  type TimeRange,
+  type TokenSemantics,
   type UpdateSettingsInput,
+  type UsageFactInput,
+  type UsageSummary,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 interface Migration {
   version: number;
@@ -129,10 +143,164 @@ const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'v0_2_usage_intelligence',
+    sql: `
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        label TEXT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        created_at TEXT NOT NULL
+      );
+
+      ALTER TABLE connections ADD COLUMN account_id TEXT NOT NULL DEFAULT 'acct_default';
+      ALTER TABLE connections ADD COLUMN endpoint_url TEXT;
+      ALTER TABLE connections ADD COLUMN local_path TEXT;
+      ALTER TABLE connections ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '{"usage":"unknown","cost":"unknown","quota":"unknown","models":"unknown"}';
+      ALTER TABLE connections ADD COLUMN last_error TEXT;
+
+      CREATE TABLE IF NOT EXISTS usage_facts (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        source TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        workspace_id TEXT,
+        run_id TEXT,
+        model TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        granularity TEXT NOT NULL DEFAULT 'request',
+        timestamp TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        cache_tokens INTEGER,
+        reasoning_tokens INTEGER,
+        token_semantics_json TEXT NOT NULL,
+        cost_micros INTEGER,
+        currency TEXT,
+        measurement TEXT NOT NULL,
+        coverage TEXT NOT NULL,
+        parser_version TEXT NOT NULL,
+        UNIQUE (connection_id, source, source_record_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_usage_facts_ts ON usage_facts (timestamp);
+      CREATE INDEX IF NOT EXISTS idx_usage_facts_provider ON usage_facts (provider, model);
+
+      CREATE TABLE IF NOT EXISTS charges (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        charge_type TEXT NOT NULL,
+        amount_micros INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        booked_at TEXT NOT NULL,
+        period_start TEXT,
+        period_end TEXT,
+        source_record_id TEXT NOT NULL,
+        measurement TEXT NOT NULL,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (account_id, source_record_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_charges_booked ON charges (booked_at, currency);
+
+      CREATE TABLE IF NOT EXISTS quota_snapshots (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        quota_scope TEXT NOT NULL,
+        window_id TEXT NOT NULL,
+        window_type TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        limit_value REAL,
+        used_value REAL,
+        remaining_value REAL,
+        percent_used REAL,
+        reset_at TEXT,
+        observed_at TEXT NOT NULL,
+        measurement TEXT NOT NULL,
+        source_label TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_quota_lookup ON quota_snapshots (account_id, quota_scope, window_id, observed_at);
+
+      CREATE TABLE IF NOT EXISTS price_versions (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        input_per_1m REAL NOT NULL,
+        output_per_1m REAL NOT NULL,
+        cache_read_per_1m REAL,
+        effective_from TEXT NOT NULL,
+        source_label TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_price_lookup ON price_versions (provider, model, effective_from);
+    `,
+  },
+];
+
+const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
+  { provider: 'openai', model: 'gpt-4o', currency: 'USD', input_per_1m: 2.5, output_per_1m: 10.0, cache_read_per_1m: 1.25, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
+  { provider: 'openai', model: 'gpt-4o-mini', currency: 'USD', input_per_1m: 0.15, output_per_1m: 0.6, cache_read_per_1m: 0.075, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
+  { provider: 'openai', model: 'gpt-4.1', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.5, effective_from: '2025-04-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
+  { provider: 'openai', model: 'o3', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.5, effective_from: '2025-04-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
+  { provider: 'anthropic', model: 'claude-3-7-sonnet', currency: 'USD', input_per_1m: 3.0, output_per_1m: 15.0, cache_read_per_1m: 0.3, effective_from: '2025-02-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
+  { provider: 'anthropic', model: 'claude-sonnet-4', currency: 'USD', input_per_1m: 3.0, output_per_1m: 15.0, cache_read_per_1m: 0.3, effective_from: '2025-05-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
+  { provider: 'anthropic', model: 'claude-opus-4', currency: 'USD', input_per_1m: 15.0, output_per_1m: 75.0, cache_read_per_1m: 1.5, effective_from: '2025-05-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
+  { provider: 'google', model: 'gemini-2.5-pro', currency: 'USD', input_per_1m: 1.25, output_per_1m: 10.0, cache_read_per_1m: 0.31, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini API Pricing' },
+  { provider: 'google', model: 'gemini-2.5-flash', currency: 'USD', input_per_1m: 0.15, output_per_1m: 0.6, cache_read_per_1m: 0.0375, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini API Pricing' },
+  { provider: 'deepseek', model: 'deepseek-chat', currency: 'USD', input_per_1m: 0.27, output_per_1m: 1.1, cache_read_per_1m: 0.07, effective_from: '2025-01-01T00:00:00Z', source_label: 'DeepSeek Public Pricing' },
+  { provider: 'deepseek', model: 'deepseek-reasoner', currency: 'USD', input_per_1m: 0.55, output_per_1m: 2.19, cache_read_per_1m: 0.14, effective_from: '2025-01-01T00:00:00Z', source_label: 'DeepSeek Public Pricing' },
 ];
 
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function decimalToMicros(value: string): number {
+  const trimmed = value.trim();
+  const neg = trimmed.startsWith('-');
+  const unsigned = neg ? trimmed.slice(1) : trimmed;
+  const [whole = '0', frac = ''] = unsigned.split('.');
+  const paddedFrac = (frac + '000000').slice(0, 6);
+  const micros = Number(whole) * 1_000_000 + Number(paddedFrac);
+  return neg ? -micros : micros;
+}
+
+export function microsToDecimal(micros: number, decimals = 2): string {
+  const neg = micros < 0;
+  const abs = Math.abs(micros);
+  const divisor = 1_000_000;
+  const val = abs / divisor;
+  return `${neg ? '-' : ''}${val.toFixed(decimals)}`;
+}
+
+export function computeEffectiveTotalTokens(
+  input: number | null,
+  output: number | null,
+  cache: number | null,
+  semantics: TokenSemantics,
+): number {
+  const base = (input ?? 0) + (output ?? 0);
+  if (semantics.cache === 'separate') {
+    return base + (cache ?? 0);
+  }
+  // When cache is 'included_in_input' or 'unknown', do not double-count cache into total
+  return base;
+}
+
+function rangeToSinceIso(range: TimeRange): string {
+  const now = Date.now();
+  const ms = range === '24h' ? 24 * 3600 * 1000 : range === '7d' ? 7 * 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000;
+  return new Date(now - ms).toISOString();
 }
 
 export class NexusStorage {
@@ -152,6 +320,7 @@ export class NexusStorage {
     this.runMigrations();
     this.dataGeneration = this.ensureMeta('data_generation', `gen_${crypto.randomBytes(8).toString('hex')}`);
     this.ensureDefaultSettings();
+    this.ensureDefaultPrices();
   }
 
   private runMigrations(): void {
@@ -205,6 +374,29 @@ export class NexusStorage {
         ) VALUES (1, 1, 'dark', 'zh-CN', ?, '24h', ?, 1, 1, 0, ?)`,
       )
       .run(tz, JSON.stringify(DEFAULT_DASHBOARD_CARDS), now);
+  }
+
+  private ensureDefaultPrices(): void {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM price_versions').get() as { c: number };
+    if (row.c > 0) return;
+    const stmt = this.db.prepare(
+      `INSERT INTO price_versions (
+        id, provider, model, currency, input_per_1m, output_per_1m, cache_read_per_1m, effective_from, source_label
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const p of DEFAULT_PRICES) {
+      stmt.run(
+        `prc_${crypto.randomBytes(5).toString('hex')}`,
+        p.provider,
+        p.model,
+        p.currency,
+        p.input_per_1m,
+        p.output_per_1m,
+        p.cache_read_per_1m,
+        p.effective_from,
+        p.source_label,
+      );
+    }
   }
 
   public getSchemaVersion(): number {
@@ -787,22 +979,779 @@ export class NexusStorage {
     });
   }
 
-  public listConnections(): Array<{
-    id: string;
-    provider: string;
+  // ===== V0.2 Connections, Usage, Charges, Quotas =====
+
+  public createConnection(input: {
+    provider: ProviderId;
     source: string;
-    status: 'connected' | 'needs_auth' | 'degraded' | 'disconnected';
-    last_sync_at: string | null;
-  }> {
-    return this.db
-      .prepare('SELECT id, provider, source, status, last_sync_at FROM connections ORDER BY created_at DESC')
+    accountLabel: string;
+    endpointUrl?: string | null;
+    localPath?: string | null;
+    vaultRef?: string | null;
+    status: ConnectionRecord['status'];
+    capabilities: ConnectionCapabilities;
+    lastError?: string | null;
+    actorClientId: string;
+    requestId: string;
+  }): { connection: ConnectionRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const id = `conn_${crypto.randomBytes(6).toString('hex')}`;
+      const accountId = `acct_${crypto.randomBytes(5).toString('hex')}`;
+      const now = new Date().toISOString();
+
+      this.db
+        .prepare(`INSERT INTO accounts (id, provider, label, currency, created_at) VALUES (?, ?, ?, 'USD', ?)`)
+        .run(accountId, input.provider, input.accountLabel, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO connections (
+            id, provider, source, account_id, account_label, endpoint_url, local_path,
+            status, vault_ref, capabilities_json, last_sync_at, last_error, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        )
+        .run(
+          id,
+          input.provider,
+          input.source,
+          accountId,
+          input.accountLabel,
+          input.endpointUrl ?? null,
+          input.localPath ?? null,
+          input.status,
+          input.vaultRef ?? null,
+          JSON.stringify(input.capabilities),
+          input.lastError ?? null,
+          now,
+        );
+
+      const connection: ConnectionRecord = {
+        id,
+        provider: input.provider,
+        source: input.source,
+        account_id: accountId,
+        account_label: input.accountLabel,
+        endpoint_url: input.endpointUrl ?? null,
+        status: input.status,
+        capabilities: input.capabilities,
+        has_secret: Boolean(input.vaultRef),
+        last_sync_at: null,
+        last_error: input.lastError ?? null,
+        created_at: now,
+      };
+
+      const event = this.appendEvent({
+        type: 'connection.changed',
+        subject: { type: 'connection', id },
+        correlation_id: input.requestId,
+        payload: { provider: input.provider, source: input.source, status: input.status },
+      });
+
+      this.recordAudit({
+        actorClientId: input.actorClientId,
+        action: 'connection.create',
+        targetType: 'connection',
+        targetId: id,
+        decision: 'allow',
+        requestId: input.requestId,
+        details: { provider: input.provider, source: input.source },
+      });
+
+      return { connection, event };
+    });
+  }
+
+  public getConnectionInternal(id: string): (ConnectionRecord & { vault_ref: string | null; local_path: string | null }) | null {
+    const row = this.db.prepare('SELECT * FROM connections WHERE id = ?').get(id) as
+      | {
+          id: string;
+          provider: ProviderId;
+          source: string;
+          account_id: string;
+          account_label: string;
+          endpoint_url: string | null;
+          local_path: string | null;
+          status: ConnectionRecord['status'];
+          vault_ref: string | null;
+          capabilities_json: string;
+          last_sync_at: string | null;
+          last_error: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      provider: row.provider,
+      source: row.source,
+      account_id: row.account_id,
+      account_label: row.account_label,
+      endpoint_url: row.endpoint_url,
+      local_path: row.local_path,
+      status: row.status,
+      vault_ref: row.vault_ref,
+      capabilities: JSON.parse(row.capabilities_json) as ConnectionCapabilities,
+      has_secret: Boolean(row.vault_ref),
+      last_sync_at: row.last_sync_at,
+      last_error: row.last_error,
+      created_at: row.created_at,
+    };
+  }
+
+  public listConnections(): ConnectionRecord[] {
+    const rows = this.db.prepare('SELECT * FROM connections ORDER BY created_at DESC').all() as Array<{
+      id: string;
+      provider: ProviderId;
+      source: string;
+      account_id: string;
+      account_label: string;
+      endpoint_url: string | null;
+      status: ConnectionRecord['status'];
+      vault_ref: string | null;
+      capabilities_json: string;
+      last_sync_at: string | null;
+      last_error: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((row) => ({
+      id: row.id,
+      provider: row.provider,
+      source: row.source,
+      account_id: row.account_id,
+      account_label: row.account_label,
+      endpoint_url: row.endpoint_url,
+      status: row.status,
+      capabilities: JSON.parse(row.capabilities_json) as ConnectionCapabilities,
+      has_secret: Boolean(row.vault_ref),
+      last_sync_at: row.last_sync_at,
+      last_error: row.last_error,
+      created_at: row.created_at,
+    }));
+  }
+
+  public updateConnectionStatus(
+    id: string,
+    patch: {
+      status: ConnectionRecord['status'];
+      capabilities?: ConnectionCapabilities;
+      lastSyncAt?: string | null;
+      lastError?: string | null;
+    },
+  ): void {
+    const existing = this.getConnectionInternal(id);
+    if (!existing) return;
+    this.db
+      .prepare(
+        `UPDATE connections
+         SET status = ?, capabilities_json = ?, last_sync_at = ?, last_error = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status,
+        JSON.stringify(patch.capabilities ?? existing.capabilities),
+        patch.lastSyncAt !== undefined ? patch.lastSyncAt : existing.last_sync_at,
+        patch.lastError !== undefined ? patch.lastError : existing.last_error,
+        id,
+      );
+  }
+
+  public deleteConnection(id: string, actorClientId: string, requestId: string): { vaultRef: string | null; event: EventEnvelope } | null {
+    return this.inTransaction(() => {
+      const existing = this.getConnectionInternal(id);
+      if (!existing) return null;
+      this.db.prepare('DELETE FROM connections WHERE id = ?').run(id);
+      const event = this.appendEvent({
+        type: 'connection.changed',
+        subject: { type: 'connection', id },
+        correlation_id: requestId,
+        payload: { deleted: true, provider: existing.provider },
+      });
+      this.recordAudit({
+        actorClientId,
+        action: 'connection.delete',
+        targetType: 'connection',
+        targetId: id,
+        decision: 'allow',
+        requestId,
+        details: { provider: existing.provider },
+      });
+      return { vaultRef: existing.vault_ref, event };
+    });
+  }
+
+  public ingestUsageFacts(
+    facts: UsageFactInput[],
+    requestId?: string,
+  ): { inserted: number; duplicates: number; event: EventEnvelope | null } {
+    return this.inTransaction(() => {
+      const stmt = this.db.prepare(
+        `INSERT OR IGNORE INTO usage_facts (
+          id, provider, source, source_kind, connection_id, account_id,
+          workspace_id, run_id, model, source_record_id, granularity,
+          timestamp, observed_at, input_tokens, output_tokens, cache_tokens,
+          reasoning_tokens, token_semantics_json, cost_micros, currency,
+          measurement, coverage, parser_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      let inserted = 0;
+      let duplicates = 0;
+      const now = new Date().toISOString();
+
+      for (const f of facts) {
+        const res = stmt.run(
+          `uf_${crypto.randomBytes(6).toString('hex')}`,
+          f.provider,
+          f.source,
+          f.source_kind,
+          f.connection_id,
+          f.account_id,
+          f.workspace_id ?? null,
+          f.run_id ?? null,
+          f.model,
+          f.source_record_id,
+          f.granularity,
+          f.timestamp,
+          f.observed_at ?? now,
+          f.input_tokens,
+          f.output_tokens,
+          f.cache_tokens ?? null,
+          f.reasoning_tokens ?? null,
+          JSON.stringify(f.token_semantics ?? { cache: 'unknown', reasoning: 'unknown' }),
+          f.cost ? decimalToMicros(f.cost) : null,
+          f.currency ?? null,
+          f.measurement,
+          f.coverage,
+          f.parser_version,
+        );
+        if (Number(res.changes) > 0) inserted++;
+        else duplicates++;
+      }
+
+      const event =
+        inserted > 0
+          ? this.appendEvent({
+              type: 'usage.changed',
+              subject: { type: 'usage', id: facts[0]?.connection_id ?? 'import' },
+              correlation_id: requestId,
+              payload: { inserted, duplicates },
+            })
+          : null;
+
+      return { inserted, duplicates, event };
+    });
+  }
+
+  public recordCharge(
+    input: CreateChargeInput,
+    actorClientId: string,
+    requestId: string,
+  ): { charge: ChargeRecord; inserted: boolean; event: EventEnvelope | null } {
+    return this.inTransaction(() => {
+      const id = `chg_${crypto.randomBytes(6).toString('hex')}`;
+      const now = new Date().toISOString();
+      const bookedAt = input.booked_at ?? now;
+      const sourceRecordId = input.source_record_id ?? `manual_${crypto.randomBytes(6).toString('hex')}`;
+      const amountMicros = decimalToMicros(input.amount);
+
+      const res = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO charges (
+            id, account_id, provider, charge_type, amount_micros, currency,
+            booked_at, period_start, period_end, source_record_id, measurement, note, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.account_id,
+          input.provider,
+          input.charge_type,
+          amountMicros,
+          input.currency.toUpperCase(),
+          bookedAt,
+          input.period_start ?? null,
+          input.period_end ?? null,
+          sourceRecordId,
+          input.measurement,
+          input.note ?? null,
+          now,
+        );
+
+      const inserted = Number(res.changes) > 0;
+      const charge: ChargeRecord = {
+        id,
+        account_id: input.account_id,
+        provider: input.provider,
+        charge_type: input.charge_type,
+        amount: microsToDecimal(amountMicros, 2),
+        currency: input.currency.toUpperCase(),
+        booked_at: bookedAt,
+        period_start: input.period_start ?? null,
+        period_end: input.period_end ?? null,
+        source_record_id: sourceRecordId,
+        measurement: input.measurement,
+        note: input.note ?? null,
+        created_at: now,
+      };
+
+      const event = inserted
+        ? this.appendEvent({
+            type: 'usage.changed',
+            subject: { type: 'charge', id },
+            correlation_id: requestId,
+            payload: { charge_type: charge.charge_type, currency: charge.currency, amount: charge.amount },
+          })
+        : null;
+
+      if (inserted) {
+        this.recordAudit({
+          actorClientId,
+          action: 'charge.create',
+          targetType: 'charge',
+          targetId: id,
+          decision: 'allow',
+          requestId,
+          details: { provider: charge.provider, charge_type: charge.charge_type, currency: charge.currency },
+        });
+      }
+
+      return { charge, inserted, event };
+    });
+  }
+
+  public listCharges(limit = 50): ChargeRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM charges ORDER BY booked_at DESC LIMIT ?')
+      .all(limit) as Array<{
+      id: string;
+      account_id: string;
+      provider: string;
+      charge_type: ChargeRecord['charge_type'];
+      amount_micros: number;
+      currency: string;
+      booked_at: string;
+      period_start: string | null;
+      period_end: string | null;
+      source_record_id: string;
+      measurement: Measurement;
+      note: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      account_id: r.account_id,
+      provider: r.provider,
+      charge_type: r.charge_type,
+      amount: microsToDecimal(r.amount_micros, 2),
+      currency: r.currency,
+      booked_at: r.booked_at,
+      period_start: r.period_start,
+      period_end: r.period_end,
+      source_record_id: r.source_record_id,
+      measurement: r.measurement,
+      note: r.note,
+      created_at: r.created_at,
+    }));
+  }
+
+  public recordQuotaSnapshot(
+    input: CreateQuotaSnapshotInput,
+    requestId?: string,
+  ): { snapshot: QuotaSnapshotRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const id = `qta_${crypto.randomBytes(6).toString('hex')}`;
+      const observedAt = input.observed_at ?? new Date().toISOString();
+
+      this.db
+        .prepare(
+          `INSERT INTO quota_snapshots (
+            id, account_id, provider, quota_scope, window_id, window_type,
+            unit, limit_value, used_value, remaining_value, percent_used,
+            reset_at, observed_at, measurement, source_label
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.account_id,
+          input.provider,
+          input.quota_scope,
+          input.window_id,
+          input.window_type,
+          input.unit,
+          input.limit_value ?? null,
+          input.used_value ?? null,
+          input.remaining_value ?? null,
+          input.percent_used ?? null,
+          input.reset_at ?? null,
+          observedAt,
+          input.measurement,
+          input.source_label,
+        );
+
+      const event = this.appendEvent({
+        type: 'quota.changed',
+        subject: { type: 'quota', id },
+        correlation_id: requestId,
+        payload: { provider: input.provider, window_id: input.window_id },
+      });
+
+      const all = this.listLatestQuotas();
+      const snapshot = all.find((q) => q.id === id)!;
+      return { snapshot, event };
+    });
+  }
+
+  public listLatestQuotas(nowMs = Date.now()): QuotaSnapshotRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM quota_snapshots ORDER BY observed_at DESC')
       .all() as Array<{
       id: string;
+      account_id: string;
       provider: string;
-      source: string;
-      status: 'connected' | 'needs_auth' | 'degraded' | 'disconnected';
-      last_sync_at: string | null;
+      quota_scope: string;
+      window_id: string;
+      window_type: QuotaSnapshotRecord['window_type'];
+      unit: string;
+      limit_value: number | null;
+      used_value: number | null;
+      remaining_value: number | null;
+      percent_used: number | null;
+      reset_at: string | null;
+      observed_at: string;
+      measurement: Measurement;
+      source_label: string;
     }>;
+
+    // Group by (account_id, quota_scope, window_id) keeping history sorted newest first
+    const groups = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const key = `${r.account_id}::${r.quota_scope}::${r.window_id}`;
+      const list = groups.get(key) ?? [];
+      list.push(r);
+      groups.set(key, list);
+    }
+
+    const result: QuotaSnapshotRecord[] = [];
+    const STALE_MS = 6 * 3600 * 1000;
+
+    for (const list of groups.values()) {
+      const latest = list[0]!;
+      const latestMs = Date.parse(latest.observed_at);
+      const stale = Number.isFinite(latestMs) ? nowMs - latestMs > STALE_MS : true;
+
+      let remaining = latest.remaining_value;
+      let remainingIsComputed = false;
+      if (remaining === null && latest.limit_value !== null && latest.used_value !== null) {
+        remaining = Math.max(0, latest.limit_value - latest.used_value);
+        remainingIsComputed = true;
+      }
+
+      let percentUsed = latest.percent_used;
+      if (percentUsed === null && latest.limit_value !== null && latest.limit_value > 0 && latest.used_value !== null) {
+        percentUsed = Math.min(100, Math.max(0, (latest.used_value / latest.limit_value) * 100));
+      }
+
+      // Burn-rate & exhaustion prediction ONLY when fresh, >= 2 samples in same window, positive burn rate, and known remaining
+      let burnRatePerHour: number | null = null;
+      let predictedExhaustAt: string | null = null;
+      if (!stale && list.length >= 2 && latest.used_value !== null && remaining !== null) {
+        const prev = list[1]!;
+        if (prev.used_value !== null && prev.unit === latest.unit) {
+          const dtHours = (Date.parse(latest.observed_at) - Date.parse(prev.observed_at)) / 3600_000;
+          const deltaUsed = latest.used_value - prev.used_value;
+          if (dtHours > 0.01 && deltaUsed > 0) {
+            burnRatePerHour = Number((deltaUsed / dtHours).toFixed(2));
+            const hoursLeft = remaining / burnRatePerHour;
+            const exhaustMs = latestMs + hoursLeft * 3600_000;
+            // Only predict if it exhausts before reset_at (if reset_at is known)
+            if (!latest.reset_at || exhaustMs < Date.parse(latest.reset_at)) {
+              predictedExhaustAt = new Date(exhaustMs).toISOString();
+            }
+          }
+        }
+      }
+
+      result.push({
+        id: latest.id,
+        account_id: latest.account_id,
+        provider: latest.provider,
+        quota_scope: latest.quota_scope,
+        window_id: latest.window_id,
+        window_type: latest.window_type,
+        unit: latest.unit,
+        limit_value: latest.limit_value,
+        used_value: latest.used_value,
+        remaining_value: remaining,
+        remaining_is_computed: remainingIsComputed,
+        percent_used: percentUsed !== null ? Number(percentUsed.toFixed(1)) : null,
+        reset_at: latest.reset_at,
+        observed_at: latest.observed_at,
+        measurement: latest.measurement,
+        source_label: latest.source_label,
+        burn_rate_per_hour: burnRatePerHour,
+        predicted_exhaust_at: predictedExhaustAt,
+        stale,
+      });
+    }
+
+    return result;
+  }
+
+  public listPrices(): PriceVersion[] {
+    return this.db.prepare('SELECT * FROM price_versions ORDER BY provider, model').all() as PriceVersion[];
+  }
+
+  private findPrice(provider: string, model: string): PriceVersion | null {
+    const exact = this.db
+      .prepare('SELECT * FROM price_versions WHERE provider = ? AND model = ? ORDER BY effective_from DESC LIMIT 1')
+      .get(provider, model) as PriceVersion | undefined;
+    if (exact) return exact;
+    // Prefix match (e.g. claude-sonnet-4-20250514 -> claude-sonnet-4)
+    const allForProvider = this.db
+      .prepare('SELECT * FROM price_versions WHERE provider = ? ORDER BY length(model) DESC')
+      .all(provider) as PriceVersion[];
+    for (const p of allForProvider) {
+      if (model.toLowerCase().startsWith(p.model.toLowerCase())) return p;
+    }
+    return null;
+  }
+
+  private estimateFactCostMicros(
+    provider: string,
+    model: string,
+    input: number | null,
+    output: number | null,
+    cache: number | null,
+    semantics: TokenSemantics,
+  ): number | null {
+    const price = this.findPrice(provider, model);
+    if (!price) return null;
+
+    const inTokens = input ?? 0;
+    const outTokens = output ?? 0;
+    const cacheTokens = cache ?? 0;
+
+    let uncachedInput = inTokens;
+    if (semantics.cache === 'included_in_input') {
+      uncachedInput = Math.max(0, inTokens - cacheTokens);
+    }
+
+    const inputUsd = (uncachedInput / 1_000_000) * price.input_per_1m;
+    const outputUsd = (outTokens / 1_000_000) * price.output_per_1m;
+    const cacheUsd =
+      cacheTokens > 0 && price.cache_read_per_1m !== null ? (cacheTokens / 1_000_000) * price.cache_read_per_1m : 0;
+
+    return Math.round((inputUsd + outputUsd + cacheUsd) * 1_000_000);
+  }
+
+  public getUsageSummary(range: TimeRange, timezone: string): UsageSummary {
+    const sinceIso = rangeToSinceIso(range);
+    const facts = this.db
+      .prepare('SELECT * FROM usage_facts WHERE timestamp >= ? ORDER BY timestamp ASC')
+      .all(sinceIso) as Array<{
+      provider: string;
+      model: string;
+      timestamp: string;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      cache_tokens: number | null;
+      reasoning_tokens: number | null;
+      token_semantics_json: string;
+      cost_micros: number | null;
+      currency: string | null;
+      measurement: Measurement;
+    }>;
+
+    let totalTokens = 0;
+    let totalInput = 0;
+    let totalOutput = 0;
+    let totalCache = 0;
+    let reasoningSum = 0;
+    let hasReasoning = false;
+    let estimatedUsdMicros = 0;
+    let hasEstimate = false;
+
+    const providerMap = new Map<
+      string,
+      { request_count: number; total_tokens: number; input_tokens: number; output_tokens: number; cache_tokens: number; estMicros: number; hasEst: boolean; measurement: Measurement }
+    >();
+    const modelMap = new Map<
+      string,
+      { provider: string; model: string; request_count: number; total_tokens: number; input_tokens: number; output_tokens: number; cache_tokens: number; estMicros: number; hasEst: boolean; measurement: Measurement }
+    >();
+    const dailyMap = new Map<
+      string,
+      { date: string; total_tokens: number; input_tokens: number; output_tokens: number; cache_tokens: number; request_count: number }
+    >();
+
+    for (const f of facts) {
+      const semantics = JSON.parse(f.token_semantics_json) as TokenSemantics;
+      const effTotal = computeEffectiveTotalTokens(f.input_tokens, f.output_tokens, f.cache_tokens, semantics);
+      const inp = f.input_tokens ?? 0;
+      const out = f.output_tokens ?? 0;
+      const cac = f.cache_tokens ?? 0;
+
+      totalTokens += effTotal;
+      totalInput += inp;
+      totalOutput += out;
+      totalCache += cac;
+      if (f.reasoning_tokens !== null) {
+        hasReasoning = true;
+        reasoningSum += f.reasoning_tokens;
+      }
+
+      const estMicros =
+        f.cost_micros !== null && (!f.currency || f.currency === 'USD')
+          ? f.cost_micros
+          : this.estimateFactCostMicros(f.provider, f.model, f.input_tokens, f.output_tokens, f.cache_tokens, semantics);
+
+      if (estMicros !== null) {
+        hasEstimate = true;
+        estimatedUsdMicros += estMicros;
+      }
+
+      const pAgg = providerMap.get(f.provider) ?? {
+        request_count: 0,
+        total_tokens: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        estMicros: 0,
+        hasEst: false,
+        measurement: f.measurement,
+      };
+      pAgg.request_count += 1;
+      pAgg.total_tokens += effTotal;
+      pAgg.input_tokens += inp;
+      pAgg.output_tokens += out;
+      pAgg.cache_tokens += cac;
+      if (estMicros !== null) {
+        pAgg.estMicros += estMicros;
+        pAgg.hasEst = true;
+      }
+      providerMap.set(f.provider, pAgg);
+
+      const mKey = `${f.provider}::${f.model}`;
+      const mAgg = modelMap.get(mKey) ?? {
+        provider: f.provider,
+        model: f.model,
+        request_count: 0,
+        total_tokens: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        estMicros: 0,
+        hasEst: false,
+        measurement: f.measurement,
+      };
+      mAgg.request_count += 1;
+      mAgg.total_tokens += effTotal;
+      mAgg.input_tokens += inp;
+      mAgg.output_tokens += out;
+      mAgg.cache_tokens += cac;
+      if (estMicros !== null) {
+        mAgg.estMicros += estMicros;
+        mAgg.hasEst = true;
+      }
+      modelMap.set(mKey, mAgg);
+
+      const day = f.timestamp.slice(0, 10);
+      const dAgg = dailyMap.get(day) ?? {
+        date: day,
+        total_tokens: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_tokens: 0,
+        request_count: 0,
+      };
+      dAgg.total_tokens += effTotal;
+      dAgg.input_tokens += inp;
+      dAgg.output_tokens += out;
+      dAgg.cache_tokens += cac;
+      dAgg.request_count += 1;
+      dailyMap.set(day, dAgg);
+    }
+
+    // Separated actual charges per currency (never mix currencies, never add estimated into confirmed actual!)
+    const chargeRows = this.db
+      .prepare('SELECT charge_type, amount_micros, currency FROM charges WHERE booked_at >= ?')
+      .all(sinceIso) as Array<{
+      charge_type: ChargeRecord['charge_type'];
+      amount_micros: number;
+      currency: string;
+    }>;
+
+    const currencyMap = new Map<string, { api: number; sub: number; adj: number }>();
+    for (const c of chargeRows) {
+      const bucket = currencyMap.get(c.currency) ?? { api: 0, sub: 0, adj: 0 };
+      if (c.charge_type === 'api_actual') bucket.api += c.amount_micros;
+      else if (c.charge_type === 'subscription') bucket.sub += c.amount_micros;
+      else bucket.adj += c.amount_micros;
+      currencyMap.set(c.currency, bucket);
+    }
+
+    if (hasEstimate && !currencyMap.has('USD')) {
+      currencyMap.set('USD', { api: 0, sub: 0, adj: 0 });
+    }
+
+    const costs_by_currency: CurrencyCostSummary[] = Array.from(currencyMap.entries()).map(([currency, b]) => {
+      const confirmed = b.api + b.sub + b.adj;
+      return {
+        currency,
+        confirmed_total: microsToDecimal(confirmed, 2),
+        api_actual: microsToDecimal(b.api, 2),
+        subscription_actual: microsToDecimal(b.sub, 2),
+        refunds_and_adjustments: microsToDecimal(b.adj, 2),
+        estimated_api_cost: currency === 'USD' && hasEstimate ? microsToDecimal(estimatedUsdMicros, 4) : null,
+        measurement_note: '已确认支出与模型估算严格分离，避免重复计费。',
+      };
+    });
+
+    return {
+      generated_at: new Date().toISOString(),
+      time_range: range,
+      timezone,
+      totals: {
+        request_count: facts.length,
+        total_tokens: facts.length > 0 ? totalTokens : null,
+        input_tokens: totalInput,
+        output_tokens: totalOutput,
+        cache_tokens: totalCache,
+        reasoning_tokens: hasReasoning ? reasoningSum : null,
+        measurement: facts.length > 0 ? 'reported' : 'unknown',
+        coverage: facts.length > 0 ? 'partial' : 'unknown',
+      },
+      by_provider: Array.from(providerMap.entries())
+        .map(([provider, a]) => ({
+          provider,
+          request_count: a.request_count,
+          total_tokens: a.total_tokens,
+          input_tokens: a.input_tokens,
+          output_tokens: a.output_tokens,
+          cache_tokens: a.cache_tokens,
+          estimated_cost_usd: a.hasEst ? microsToDecimal(a.estMicros, 4) : null,
+          measurement: a.measurement,
+        }))
+        .sort((a, b) => b.total_tokens - a.total_tokens),
+      by_model: Array.from(modelMap.values())
+        .map((m) => ({
+          provider: m.provider,
+          model: m.model,
+          request_count: m.request_count,
+          total_tokens: m.total_tokens,
+          input_tokens: m.input_tokens,
+          output_tokens: m.output_tokens,
+          cache_tokens: m.cache_tokens,
+          estimated_cost_usd: m.hasEst ? microsToDecimal(m.estMicros, 4) : null,
+          measurement: m.measurement,
+        }))
+        .sort((a, b) => b.total_tokens - a.total_tokens),
+      daily_trend: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      costs_by_currency,
+      quotas: this.listLatestQuotas(),
+    };
   }
 
   public checkIdempotency(

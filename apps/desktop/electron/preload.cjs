@@ -12,6 +12,18 @@ contextBridge.exposeInMainWorld('nexus', {
   listLogs: (limit) => ipcRenderer.invoke('nexus:logs:list', limit),
   createBackup: () => ipcRenderer.invoke('nexus:backup:create'),
   exportData: () => ipcRenderer.invoke('nexus:export:create'),
+  // V0.2 Usage Intelligence
+  getUsageSummary: (range) => ipcRenderer.invoke('nexus:usage:summary', range),
+  importUsage: (payload) => ipcRenderer.invoke('nexus:usage:import', payload),
+  listConnections: () => ipcRenderer.invoke('nexus:connections:list'),
+  createConnection: (payload) => ipcRenderer.invoke('nexus:connections:create', payload),
+  syncConnection: (id) => ipcRenderer.invoke('nexus:connections:sync', id),
+  deleteConnection: (id) => ipcRenderer.invoke('nexus:connections:delete', id),
+  listCharges: () => ipcRenderer.invoke('nexus:charges:list'),
+  createCharge: (payload) => ipcRenderer.invoke('nexus:charges:create', payload),
+  listQuotas: () => ipcRenderer.invoke('nexus:quotas:list'),
+  createQuota: (payload) => ipcRenderer.invoke('nexus:quotas:create', payload),
+  listPrices: () => ipcRenderer.invoke('nexus:prices:list'),
   onEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('nexus:event', listener);

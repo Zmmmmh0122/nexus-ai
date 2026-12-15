@@ -4,11 +4,15 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   APP_VERSION,
+  CreateChargeInputSchema,
+  CreateConnectionInputSchema,
   CreatePairingInputSchema,
+  CreateQuotaSnapshotInputSchema,
   MODULE_STATUS_MATRIX,
   PROTOCOL_VERSION,
   PairingDecisionInputSchema,
   UpdateSettingsInputSchema,
+  UsageFactInputSchema,
   type ApiError,
   type ClientRecord,
   type ErrorCode,
@@ -18,11 +22,13 @@ import {
   type TimeRange,
 } from '@nexus-ai/contracts';
 import {
+  WindowsCredentialVault,
   removeDiscovery,
   resolveNexusPaths,
   writeDiscoveryAtomic,
   type NexusPaths,
 } from '@nexus-ai/platform-windows';
+import { parseImportedUsageText, resolveAdapter } from '@nexus-ai/providers';
 import { NexusStorage } from '@nexus-ai/storage';
 import { LocalEventBus } from './event-bus.js';
 import { NexusLogger } from './logger.js';
@@ -42,6 +48,8 @@ interface WsClientSession {
 const DESKTOP_SCOPES = [
   'overview.read',
   'usage.read',
+  'usage.write',
+  'connections.manage',
   'settings.read',
   'settings.write',
   'clients.manage',
@@ -70,6 +78,7 @@ export class NexusService {
   public readonly instanceId: string;
   public readonly paths: NexusPaths;
   public readonly storage: NexusStorage;
+  public readonly vault: WindowsCredentialVault;
   public readonly logger: NexusLogger;
   public readonly eventBus: LocalEventBus;
   public readonly desktopToken: string;
@@ -89,6 +98,7 @@ export class NexusService {
     this.requestedPort = options.port ?? 0;
     this.paths = resolveNexusPaths(options.dataDir);
     this.storage = new NexusStorage(this.paths.dbFile);
+    this.vault = new WindowsCredentialVault(this.paths.vault);
     this.logger = new NexusLogger(this.paths.logs);
     this.eventBus = new LocalEventBus();
 
@@ -352,12 +362,52 @@ export class NexusService {
 
   private buildOverviewSnapshot(timeRange?: TimeRange): OverviewSnapshot {
     const settings = this.storage.getSettings();
+    const effectiveRange = timeRange ?? settings.dashboard_time_range;
     const connections = this.storage.listConnections();
+    const usageSummary = this.storage.getUsageSummary(effectiveRange, settings.timezone);
+    const todaySummary = this.storage.getUsageSummary('24h', settings.timezone);
+    const monthSummary = this.storage.getUsageSummary('30d', settings.timezone);
     const now = new Date().toISOString();
+
+    const todayUsd = todaySummary.costs_by_currency.find((c) => c.currency === 'USD');
+    const monthUsd = monthSummary.costs_by_currency.find((c) => c.currency === 'USD');
+    const hasTodayApiActual = todayUsd && Number(todayUsd.api_actual) !== 0;
+    const hasMonthSubActual = monthUsd && Number(monthUsd.subscription_actual) !== 0;
+
+    const alerts: OverviewSnapshot['alerts'] = [];
+    if (connections.length === 0 && usageSummary.totals.request_count === 0) {
+      alerts.push({
+        id: 'alert_no_providers',
+        severity: 'info',
+        title: '尚未接入 AI 平台数据源',
+        description:
+          '前往「用量分析 → 数据源与连接」可添加 OpenAI / Anthropic / Gemini / DeepSeek / OpenRouter 密钥，或一键扫描本机 Claude Code 真实用量日志，也可导入官方 JSON/CSV。',
+        created_at: now,
+      });
+    }
+    for (const q of usageSummary.quotas) {
+      if (q.stale) {
+        alerts.push({
+          id: `alert_quota_stale_${q.id}`,
+          severity: 'warning',
+          title: `${q.provider} 额度快照已过期`,
+          description: `${q.quota_scope} (${q.window_id}) 最近观测超过 6 小时，已暂停耗尽预测。`,
+          created_at: q.observed_at,
+        });
+      } else if (q.percent_used !== null && q.percent_used >= 85) {
+        alerts.push({
+          id: `alert_quota_high_${q.id}`,
+          severity: 'warning',
+          title: `${q.provider} 额度接近上限 (${q.percent_used}%)`,
+          description: `${q.quota_scope} (${q.window_id}) 剩余 ${q.remaining_value ?? '未知'} ${q.unit}。`,
+          created_at: q.observed_at,
+        });
+      }
+    }
 
     return {
       generated_at: now,
-      time_range: timeRange ?? settings.dashboard_time_range,
+      time_range: effectiveRange,
       timezone: settings.timezone,
       event_cursor: this.storage.getLatestEventSequence(),
       data_generation: this.storage.dataGeneration,
@@ -366,36 +416,81 @@ export class NexusService {
         total: connections.length,
         connected: connections.filter((c) => c.status === 'connected').length,
         degraded: connections.filter((c) => c.status === 'degraded' || c.status === 'needs_auth').length,
-        items: connections,
+        items: connections.map((c) => ({
+          id: c.id,
+          provider: c.provider,
+          source: c.source,
+          account_label: c.account_label,
+          status: c.status,
+          last_sync_at: c.last_sync_at,
+        })),
       },
       metrics: {
-        today_tokens: {
-          value: null,
-          unit: 'tokens',
-          measurement: 'unknown',
-          coverage: 'unknown',
-          source_label: '尚未接入平台数据源',
-          reason: 'Provider Adapter 将在 V0.2 接入，当前不生成虚构数据。',
-          as_of: null,
-        },
-        today_api_cost: {
-          value: null,
-          unit: 'USD',
-          measurement: 'unknown',
-          coverage: 'unknown',
-          source_label: '尚未接入账单来源',
-          reason: '待 V0.2 接入真实 API 计费或官方账单导出。',
-          as_of: null,
-        },
-        monthly_subscription_cost: {
-          value: null,
-          unit: 'USD',
-          measurement: 'unknown',
-          coverage: 'unknown',
-          source_label: '尚未登记订阅',
-          reason: '订阅费用与 API 费用分离统计，待 V0.2 启用。',
-          as_of: null,
-        },
+        today_tokens:
+          todaySummary.totals.total_tokens !== null
+            ? {
+                value: todaySummary.totals.total_tokens,
+                unit: 'tokens',
+                measurement: todaySummary.totals.measurement,
+                coverage: todaySummary.totals.coverage,
+                source_label: `${todaySummary.totals.request_count} 条实测记录`,
+                as_of: now,
+              }
+            : {
+                value: null,
+                unit: 'tokens',
+                measurement: 'unknown',
+                coverage: 'unknown',
+                source_label: '暂无 24h 用量记录',
+                reason: '添加数据源同步或导入官方记录后自动更新。',
+                as_of: null,
+              },
+        today_api_cost: hasTodayApiActual
+          ? {
+              value: Number(todayUsd!.api_actual),
+              unit: 'USD',
+              measurement: 'reported',
+              coverage: 'partial',
+              source_label: '已确认 API 账单',
+              as_of: now,
+            }
+          : todayUsd?.estimated_api_cost
+            ? {
+                value: Number(todayUsd.estimated_api_cost),
+                unit: 'USD',
+                measurement: 'estimated',
+                coverage: 'partial',
+                source_label: '按公开价格表估算',
+                reason: '尚未入账真实 API 账单，此处为估算值。',
+                as_of: now,
+              }
+            : {
+                value: null,
+                unit: 'USD',
+                measurement: 'unknown',
+                coverage: 'unknown',
+                source_label: '暂无 API 费用记录',
+                reason: '可在「用量分析 → 费用对账」登记或同步。',
+                as_of: null,
+              },
+        monthly_subscription_cost: hasMonthSubActual
+          ? {
+              value: Number(monthUsd!.subscription_actual),
+              unit: 'USD',
+              measurement: 'manual',
+              coverage: 'partial',
+              source_label: '已登记月度订阅',
+              as_of: now,
+            }
+          : {
+              value: null,
+              unit: 'USD',
+              measurement: 'unknown',
+              coverage: 'unknown',
+              source_label: '尚未登记订阅',
+              reason: '订阅费用与 API 按量费用严格分离统计。',
+              as_of: null,
+            },
         active_agents: {
           value: 0,
           unit: 'agents',
@@ -415,16 +510,13 @@ export class NexusService {
           as_of: now,
         },
       },
+      daily_trend: usageSummary.daily_trend.map((d) => ({
+        date: d.date,
+        total_tokens: d.total_tokens,
+        request_count: d.request_count,
+      })),
       recent_events: this.storage.listRecentEvents(15),
-      alerts: [
-        {
-          id: 'alert_v01_no_providers',
-          severity: 'info',
-          title: '尚未连接 AI 平台数据源',
-          description: '当前处于 V0.1 基础底座阶段，未连接任何外部 AI 平台。所有用量与费用指标保持诚实的「未知」状态，绝不使用假数据。',
-          created_at: now,
-        },
-      ],
+      alerts,
       modules: MODULE_STATUS_MATRIX,
     };
   }
@@ -449,7 +541,7 @@ export class NexusService {
     if (req.headers.origin) {
       res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     }
     if (method === 'OPTIONS') {
       res.writeHead(204);
@@ -541,6 +633,283 @@ export class NexusService {
         }
         const range = url.searchParams.get('range') as TimeRange | null;
         this.sendJson(res, 200, this.buildOverviewSnapshot(range ?? undefined), requestId);
+        return;
+      }
+
+      // ===== V0.2 Usage Intelligence Endpoints =====
+
+      if (method === 'GET' && pathname === '/v1/usage/summary') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        const settings = this.storage.getSettings();
+        const range = (url.searchParams.get('range') as TimeRange | null) ?? settings.dashboard_time_range;
+        this.sendJson(res, 200, this.storage.getUsageSummary(range, settings.timezone), requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/usage/import') {
+        if (!this.requireScope(client, 'usage.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.write scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as {
+          raw_text?: string;
+          provider?: string;
+          source?: string;
+          records?: unknown[];
+        };
+
+        let facts;
+        if (Array.isArray(raw.records)) {
+          const parsed = raw.records.map((item) => UsageFactInputSchema.safeParse(item));
+          const bad = parsed.find((p) => !p.success);
+          if (bad && !bad.success) {
+            this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid usage record', requestId, false, {
+              issues: bad.error.issues,
+            });
+            return;
+          }
+          facts = parsed.map((p) => (p as { success: true; data: import('@nexus-ai/contracts').UsageFactInput }).data);
+        } else if (typeof raw.raw_text === 'string') {
+          facts = parseImportedUsageText(raw.raw_text, {
+            connectionId: 'conn_import',
+            accountId: 'acct_import',
+            provider: raw.provider,
+            source: raw.source,
+          });
+        } else {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Provide either records[] or raw_text', requestId);
+          return;
+        }
+
+        const result = this.storage.ingestUsageFacts(facts, requestId);
+        if (result.event) this.eventBus.publish(result.event);
+        this.logger.info('usage', `Imported ${result.inserted} usage records (${result.duplicates} duplicates skipped)`, {
+          request_id: requestId,
+        });
+        this.sendJson(res, 200, { inserted: result.inserted, duplicates: result.duplicates }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/connections') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listConnections() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/connections') {
+        if (!this.requireScope(client, 'connections.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing connections.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateConnectionInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid connection input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+
+        const data = parsed.data;
+        let vaultRef: string | null = null;
+        if (data.api_key && data.api_key.trim().length > 0) {
+          vaultRef = `conn_key_${crypto.randomBytes(6).toString('hex')}`;
+          this.vault.setSecret(vaultRef, data.api_key.trim());
+        }
+
+        const adapter = resolveAdapter(data.provider, data.source);
+        const probe = await adapter.probe({
+          connectionId: 'pending',
+          accountId: 'pending',
+          provider: data.provider,
+          source: data.source,
+          endpointUrl: data.endpoint_url ?? null,
+          localPath: data.local_path ?? null,
+          apiKey: data.api_key?.trim() || null,
+        });
+
+        const { connection, event } = this.storage.createConnection({
+          provider: data.provider,
+          source: data.source,
+          accountLabel: data.account_label,
+          endpointUrl: data.endpoint_url ?? null,
+          localPath: data.local_path ?? null,
+          vaultRef,
+          status: probe.status,
+          capabilities: probe.capabilities,
+          lastError: probe.status === 'connected' ? null : probe.detail,
+          actorClientId: client.client_id,
+          requestId,
+        });
+        this.eventBus.publish(event);
+        this.logger.info('connections', `Added connection ${connection.provider}:${connection.source} (${probe.status})`, {
+          request_id: requestId,
+        });
+        this.sendJson(res, 201, { connection, probe_detail: probe.detail }, requestId);
+        return;
+      }
+
+      const syncConnMatch = pathname.match(/^\/v1\/connections\/([^/]+)\/sync$/);
+      if (method === 'POST' && syncConnMatch) {
+        if (!this.requireScope(client, 'connections.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing connections.manage scope', requestId);
+          return;
+        }
+        const conn = this.storage.getConnectionInternal(syncConnMatch[1]!);
+        if (!conn) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Connection not found', requestId);
+          return;
+        }
+        const apiKey = conn.vault_ref ? this.vault.getSecret(conn.vault_ref) : null;
+        const adapter = resolveAdapter(conn.provider, conn.source);
+        const ctx = {
+          connectionId: conn.id,
+          accountId: conn.account_id,
+          provider: conn.provider,
+          source: conn.source,
+          endpointUrl: conn.endpoint_url,
+          localPath: conn.local_path,
+          apiKey,
+        };
+        const probe = await adapter.probe(ctx);
+        const collected = await adapter.collect(ctx);
+
+        let insertedFacts = 0;
+        let duplicateFacts = 0;
+        if (collected.usageFacts.length > 0) {
+          const resIngest = this.storage.ingestUsageFacts(collected.usageFacts, requestId);
+          insertedFacts = resIngest.inserted;
+          duplicateFacts = resIngest.duplicates;
+          if (resIngest.event) this.eventBus.publish(resIngest.event);
+        }
+        for (const q of collected.quotas) {
+          const { event } = this.storage.recordQuotaSnapshot(q, requestId);
+          this.eventBus.publish(event);
+        }
+
+        const now = new Date().toISOString();
+        this.storage.updateConnectionStatus(conn.id, {
+          status: probe.status,
+          capabilities: probe.capabilities,
+          lastSyncAt: now,
+          lastError: probe.status === 'connected' ? null : probe.detail,
+        });
+
+        const doneEvt = this.storage.appendEvent({
+          type: 'collection.completed',
+          subject: { type: 'connection', id: conn.id },
+          correlation_id: requestId,
+          payload: {
+            provider: conn.provider,
+            inserted_facts: insertedFacts,
+            duplicate_facts: duplicateFacts,
+            quotas_updated: collected.quotas.length,
+          },
+        });
+        this.eventBus.publish(doneEvt);
+        this.logger.info('sync', `${conn.provider}:${conn.source} — ${collected.detail}`, { request_id: requestId });
+        this.sendJson(
+          res,
+          200,
+          {
+            status: probe.status,
+            inserted_facts: insertedFacts,
+            duplicate_facts: duplicateFacts,
+            quotas_updated: collected.quotas.length,
+            detail: collected.detail,
+          },
+          requestId,
+        );
+        return;
+      }
+
+      const deleteConnMatch = pathname.match(/^\/v1\/connections\/([^/]+)$/);
+      if (method === 'DELETE' && deleteConnMatch) {
+        if (!this.requireScope(client, 'connections.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing connections.manage scope', requestId);
+          return;
+        }
+        const del = this.storage.deleteConnection(deleteConnMatch[1]!, client.client_id, requestId);
+        if (!del) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Connection not found', requestId);
+          return;
+        }
+        if (del.vaultRef) {
+          this.vault.deleteSecret(del.vaultRef);
+        }
+        this.eventBus.publish(del.event);
+        this.sendJson(res, 200, { deleted: true }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/charges') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listCharges(100) }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/charges') {
+        if (!this.requireScope(client, 'usage.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.write scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateChargeInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid charge record', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const { charge, inserted, event } = this.storage.recordCharge(parsed.data, client.client_id, requestId);
+        if (event) this.eventBus.publish(event);
+        this.sendJson(res, inserted ? 201 : 200, { charge, inserted }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/quotas') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listLatestQuotas() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/quotas') {
+        if (!this.requireScope(client, 'usage.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.write scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateQuotaSnapshotInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid quota snapshot', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const { snapshot, event } = this.storage.recordQuotaSnapshot(parsed.data, requestId);
+        this.eventBus.publish(event);
+        this.sendJson(res, 201, snapshot, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/prices') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listPrices() }, requestId);
         return;
       }
 

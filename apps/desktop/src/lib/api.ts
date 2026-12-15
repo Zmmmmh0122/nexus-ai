@@ -1,13 +1,21 @@
 import type {
+  ChargeRecord,
   ClientRecord,
+  ConnectionRecord,
+  CreateChargeInput,
+  CreateConnectionInput,
+  CreateQuotaSnapshotInput,
   EventEnvelope,
   LogEntry,
   OverviewSnapshot,
   PairingRequestRecord,
+  PriceVersion,
+  QuotaSnapshotRecord,
   SessionInfo,
   Settings,
   TimeRange,
   UpdateSettingsInput,
+  UsageSummary,
 } from '@nexus-ai/contracts';
 
 export interface NexusBridge {
@@ -27,6 +35,27 @@ export interface NexusBridge {
   listLogs: (limit?: number) => Promise<{ items: LogEntry[] }>;
   createBackup: () => Promise<{ path: string; size_bytes: number; created_at: string }>;
   exportData: () => Promise<Record<string, unknown>>;
+  // V0.2 Usage Intelligence
+  getUsageSummary: (range?: TimeRange) => Promise<UsageSummary>;
+  importUsage: (payload: { raw_text?: string; provider?: string; source?: string }) => Promise<{
+    inserted: number;
+    duplicates: number;
+  }>;
+  listConnections: () => Promise<{ items: ConnectionRecord[] }>;
+  createConnection: (payload: CreateConnectionInput) => Promise<{ connection: ConnectionRecord; probe_detail: string }>;
+  syncConnection: (id: string) => Promise<{
+    status: string;
+    inserted_facts: number;
+    duplicate_facts: number;
+    quotas_updated: number;
+    detail: string;
+  }>;
+  deleteConnection: (id: string) => Promise<{ deleted: boolean }>;
+  listCharges: () => Promise<{ items: ChargeRecord[] }>;
+  createCharge: (payload: CreateChargeInput) => Promise<{ charge: ChargeRecord; inserted: boolean }>;
+  listQuotas: () => Promise<{ items: QuotaSnapshotRecord[] }>;
+  createQuota: (payload: CreateQuotaSnapshotInput) => Promise<QuotaSnapshotRecord>;
+  listPrices: () => Promise<{ items: PriceVersion[] }>;
   onEvent: (callback: (msg: { kind: string; data?: EventEnvelope }) => void) => () => void;
 }
 
@@ -85,6 +114,17 @@ const browserFallbackBridge: NexusBridge = {
   listLogs: (limit = 80) => browserFetch(`/v1/logs?limit=${limit}`),
   createBackup: () => browserFetch('/v1/backup', { method: 'POST' }),
   exportData: () => browserFetch('/v1/export', { method: 'POST' }),
+  getUsageSummary: (range) => browserFetch(`/v1/usage/summary${range ? `?range=${range}` : ''}`),
+  importUsage: (payload) => browserFetch('/v1/usage/import', { method: 'POST', body: JSON.stringify(payload) }),
+  listConnections: () => browserFetch('/v1/connections'),
+  createConnection: (payload) => browserFetch('/v1/connections', { method: 'POST', body: JSON.stringify(payload) }),
+  syncConnection: (id) => browserFetch(`/v1/connections/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
+  deleteConnection: (id) => browserFetch(`/v1/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listCharges: () => browserFetch('/v1/charges'),
+  createCharge: (payload) => browserFetch('/v1/charges', { method: 'POST', body: JSON.stringify(payload) }),
+  listQuotas: () => browserFetch('/v1/quotas'),
+  createQuota: (payload) => browserFetch('/v1/quotas', { method: 'POST', body: JSON.stringify(payload) }),
+  listPrices: () => browserFetch('/v1/prices'),
   onEvent: () => () => {},
 };
 

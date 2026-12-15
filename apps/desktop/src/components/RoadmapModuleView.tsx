@@ -13,12 +13,12 @@ import type { Locale, ModuleId } from '@nexus-ai/contracts';
 import { MODULE_META } from '../lib/i18n';
 
 interface RoadmapModuleViewProps {
-  moduleId: Exclude<ModuleId, 'overview' | 'settings'>;
+  moduleId: Exclude<ModuleId, 'overview' | 'usage' | 'settings'>;
   locale: Locale;
 }
 
 const BLUEPRINTS: Record<
-  Exclude<ModuleId, 'overview' | 'settings'>,
+  Exclude<ModuleId, 'overview' | 'usage' | 'settings'>,
   {
     icon: React.ComponentType<{ className?: string }>;
     gradient: string;
@@ -29,40 +29,6 @@ const BLUEPRINTS: Record<
     guaranteesEn: string[];
   }
 > = {
-  usage: {
-    icon: Activity,
-    gradient: 'from-indigo-500/20 via-cyan-500/10 to-transparent',
-    taglineZh: '统一 Token 分析、API 与订阅分离成本核算、5 小时与每周额度监控中心',
-    taglineEn: 'Unified token analytics, separated API & subscription cost tracking, and quota monitoring.',
-    capabilities: [
-      {
-        titleZh: 'Provider Adapter 采集框架',
-        titleEn: 'Provider Adapter Framework',
-        descZh: 'OpenAI、Anthropic、Google、DeepSeek、OpenRouter、Cursor 独立解耦接入',
-        descEn: 'Modular adapters for OpenAI, Anthropic, Google, DeepSeek, OpenRouter, and Cursor.',
-      },
-      {
-        titleZh: '多维度 Token 核算',
-        titleEn: 'Multi-dimensional Token Accounting',
-        descZh: '严格区分 Input、Output、Cache 与来源提供的 Reasoning Tokens，避免重叠误算',
-        descEn: 'Separates input, output, cache, and provider-reported reasoning tokens.',
-      },
-      {
-        titleZh: '真实费用与估算分离',
-        titleEn: 'Actual vs Estimated Cost',
-        descZh: '订阅实付、API 账单与等效估算价分栏展示，杜绝重复计费',
-        descEn: 'Keeps subscription payments, API invoices, and estimates strictly separated.',
-      },
-      {
-        titleZh: '多账号额度与耗尽预测',
-        titleEn: 'Multi-account Quota Monitor',
-        descZh: '5 小时与每周窗口独立跟踪，未知额度永不伪造余额或清零倒计时',
-        descEn: 'Tracks 5-hour and weekly windows independently; never fabricates unknown balances.',
-      },
-    ],
-    guaranteesZh: ['所有指标标明来源与可信度（实测/观测/手动/估算/未知）', '支持按平台、模型、项目与自定义时区筛选'],
-    guaranteesEn: ['Every metric carries explicit provenance and confidence', 'Timezone-accurate daily, weekly, and monthly rollups'],
-  },
   agents: {
     icon: Bot,
     gradient: 'from-emerald-500/20 via-teal-500/10 to-transparent',

@@ -15,8 +15,10 @@
 
 ## V0.2 — Usage Intelligence
 
-- [ ] `[尚未实现]` Provider Adapter 基础框架（`packages/providers`）
-- [ ] `[尚未实现]` 首批平台授权数据采集、Token/成本/额度核算与可信度标注（通过 A02–A05）
+- [x] `[已实现]` Provider Adapter 基础框架（`@nexus-ai/providers`：Claude Code 本机 JSONL 采集、OpenRouter 真实额度同步、OpenAI/Anthropic/Gemini/DeepSeek 连接探测、官方 JSON/CSV 导入）
+- [x] `[已实现]` SQLite V2 迁移（`accounts`、`usage_facts`、`charges`、`quota_snapshots`、`price_versions`）与 Token/费用/额度精确核算引擎
+- [x] `[已实现]` 桌面端 `Usage` 完整交互界面（Token 趋势图/模型排行、API 与订阅分离费用账本、5h/周额度监控、DPAPI 加密数据源管理）与 `Overview` 真实图表联动
+- [x] `[已实现]` V0.2 自动化验收测试（A02–A05 + Claude Code 适配器，9/9 通过）
 
 ## V0.3 — Agent Management
 

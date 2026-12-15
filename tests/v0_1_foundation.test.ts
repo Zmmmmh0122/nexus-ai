@@ -42,7 +42,7 @@ describe('Nexus AI V0.1 Foundation', () => {
         };
       };
       expect(data.service.sqlite_wal).toBe(true);
-      expect(data.service.schema_version).toBe(1);
+      expect(data.service.schema_version).toBeGreaterThanOrEqual(2);
       expect(data.connections.total).toBe(0);
       expect(data.metrics.today_tokens.value).toBeNull();
       expect(data.metrics.today_tokens.measurement).toBe('unknown');

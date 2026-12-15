@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const PROTOCOL_VERSION = 1 as const;
-export const APP_VERSION = '0.1.0' as const;
+export const APP_VERSION = '0.2.0' as const;
 
 export const ImplementationStatusSchema = z.enum([
   'implemented',
@@ -74,6 +74,7 @@ export const EventTypeSchema = z.enum([
   'pairing.requested',
   'backup.completed',
   'connection.changed',
+  'collection.completed',
   'usage.changed',
   'quota.changed',
   'agent.status_changed',
@@ -226,6 +227,256 @@ export const SessionInfoSchema = z.object({
 });
 export type SessionInfo = z.infer<typeof SessionInfoSchema>;
 
+export const LogEntrySchema = z.object({
+  id: z.string(),
+  timestamp: z.string(),
+  level: z.enum(['debug', 'info', 'warn', 'error']),
+  component: z.string(),
+  message: z.string(),
+  request_id: z.string().optional(),
+  meta: z.record(z.unknown()).optional(),
+});
+export type LogEntry = z.infer<typeof LogEntrySchema>;
+
+// ===== V0.2 Usage Intelligence Contracts =====
+
+export const ProviderIdSchema = z.enum([
+  'openai',
+  'anthropic',
+  'google',
+  'deepseek',
+  'openrouter',
+  'cursor',
+  'openai-compatible',
+]);
+export type ProviderId = z.infer<typeof ProviderIdSchema>;
+
+export const CapabilityStateSchema = z.enum(['available', 'needs_auth', 'unsupported', 'unknown']);
+export type CapabilityState = z.infer<typeof CapabilityStateSchema>;
+
+export const ConnectionCapabilitiesSchema = z.object({
+  usage: CapabilityStateSchema,
+  cost: CapabilityStateSchema,
+  quota: CapabilityStateSchema,
+  models: CapabilityStateSchema,
+});
+export type ConnectionCapabilities = z.infer<typeof ConnectionCapabilitiesSchema>;
+
+export const ConnectionRecordSchema = z.object({
+  id: z.string(),
+  provider: ProviderIdSchema,
+  source: z.string(),
+  account_id: z.string(),
+  account_label: z.string(),
+  endpoint_url: z.string().nullable(),
+  status: z.enum(['connected', 'needs_auth', 'degraded', 'disconnected']),
+  capabilities: ConnectionCapabilitiesSchema,
+  has_secret: z.boolean(),
+  last_sync_at: z.string().nullable(),
+  last_error: z.string().nullable(),
+  created_at: z.string(),
+});
+export type ConnectionRecord = z.infer<typeof ConnectionRecordSchema>;
+
+export const CreateConnectionInputSchema = z.object({
+  provider: ProviderIdSchema,
+  source: z.string().min(1).max(60),
+  account_label: z.string().min(1).max(80),
+  endpoint_url: z.string().url().nullable().optional(),
+  api_key: z.string().max(500).nullable().optional(),
+  local_path: z.string().max(400).nullable().optional(),
+});
+export type CreateConnectionInput = z.infer<typeof CreateConnectionInputSchema>;
+
+export const TokenSemanticsSchema = z.object({
+  cache: z.enum(['included_in_input', 'separate', 'unknown']).default('unknown'),
+  reasoning: z.enum(['included_in_output', 'separate', 'unknown']).default('unknown'),
+});
+export type TokenSemantics = z.infer<typeof TokenSemanticsSchema>;
+
+export const UsageFactInputSchema = z.object({
+  provider: z.string().min(1),
+  source: z.string().min(1),
+  source_kind: z.string().default('api_response'),
+  connection_id: z.string().min(1),
+  account_id: z.string().min(1),
+  workspace_id: z.string().nullable().optional(),
+  run_id: z.string().nullable().optional(),
+  model: z.string().min(1),
+  source_record_id: z.string().min(1),
+  granularity: z.enum(['request', 'hourly', 'daily', 'period']).default('request'),
+  timestamp: z.string().min(1),
+  observed_at: z.string().optional(),
+  input_tokens: z.number().int().nonnegative().nullable(),
+  output_tokens: z.number().int().nonnegative().nullable(),
+  cache_tokens: z.number().int().nonnegative().nullable().default(null),
+  reasoning_tokens: z.number().int().nonnegative().nullable().default(null),
+  token_semantics: TokenSemanticsSchema.default({ cache: 'unknown', reasoning: 'unknown' }),
+  cost: z.string().nullable().optional(),
+  currency: z.string().nullable().optional(),
+  measurement: MeasurementSchema.default('reported'),
+  coverage: CoverageSchema.default('partial'),
+  parser_version: z.string().default('1.0.0'),
+});
+export type UsageFactInput = z.infer<typeof UsageFactInputSchema>;
+
+export const ChargeTypeSchema = z.enum(['api_actual', 'subscription', 'refund', 'adjustment']);
+export type ChargeType = z.infer<typeof ChargeTypeSchema>;
+
+export const ChargeRecordSchema = z.object({
+  id: z.string(),
+  account_id: z.string(),
+  provider: z.string(),
+  charge_type: ChargeTypeSchema,
+  amount: z.string(),
+  currency: z.string(),
+  booked_at: z.string(),
+  period_start: z.string().nullable(),
+  period_end: z.string().nullable(),
+  source_record_id: z.string(),
+  measurement: MeasurementSchema,
+  note: z.string().nullable(),
+  created_at: z.string(),
+});
+export type ChargeRecord = z.infer<typeof ChargeRecordSchema>;
+
+export const CreateChargeInputSchema = z.object({
+  account_id: z.string().min(1).default('acct_manual'),
+  provider: z.string().min(1),
+  charge_type: ChargeTypeSchema,
+  amount: z.string().regex(/^-?\d+(\.\d{1,6})?$/, 'Must be a valid decimal string'),
+  currency: z.string().min(3).max(6).default('USD'),
+  booked_at: z.string().optional(),
+  period_start: z.string().nullable().optional(),
+  period_end: z.string().nullable().optional(),
+  source_record_id: z.string().optional(),
+  measurement: MeasurementSchema.default('manual'),
+  note: z.string().max(240).nullable().optional(),
+});
+export type CreateChargeInput = z.infer<typeof CreateChargeInputSchema>;
+
+export const QuotaWindowTypeSchema = z.enum(['fixed', 'rolling', 'unknown']);
+export type QuotaWindowType = z.infer<typeof QuotaWindowTypeSchema>;
+
+export const QuotaSnapshotRecordSchema = z.object({
+  id: z.string(),
+  account_id: z.string(),
+  provider: z.string(),
+  quota_scope: z.string(),
+  window_id: z.string(),
+  window_type: QuotaWindowTypeSchema,
+  unit: z.string(),
+  limit_value: z.number().nonnegative().nullable(),
+  used_value: z.number().nonnegative().nullable(),
+  remaining_value: z.number().nonnegative().nullable(),
+  remaining_is_computed: z.boolean(),
+  percent_used: z.number().min(0).max(100).nullable(),
+  reset_at: z.string().nullable(),
+  observed_at: z.string(),
+  measurement: MeasurementSchema,
+  source_label: z.string(),
+  burn_rate_per_hour: z.number().nullable(),
+  predicted_exhaust_at: z.string().nullable(),
+  stale: z.boolean(),
+});
+export type QuotaSnapshotRecord = z.infer<typeof QuotaSnapshotRecordSchema>;
+
+export const CreateQuotaSnapshotInputSchema = z.object({
+  account_id: z.string().min(1).default('acct_manual'),
+  provider: z.string().min(1),
+  quota_scope: z.string().min(1),
+  window_id: z.string().min(1),
+  window_type: QuotaWindowTypeSchema.default('fixed'),
+  unit: z.string().min(1).default('requests'),
+  limit_value: z.number().nonnegative().nullable().optional(),
+  used_value: z.number().nonnegative().nullable().optional(),
+  remaining_value: z.number().nonnegative().nullable().optional(),
+  percent_used: z.number().min(0).max(100).nullable().optional(),
+  reset_at: z.string().nullable().optional(),
+  observed_at: z.string().optional(),
+  measurement: MeasurementSchema.default('observed'),
+  source_label: z.string().min(1).default('用户观测登记'),
+});
+export type CreateQuotaSnapshotInput = z.infer<typeof CreateQuotaSnapshotInputSchema>;
+
+export const PriceVersionSchema = z.object({
+  id: z.string(),
+  provider: z.string(),
+  model: z.string(),
+  currency: z.string(),
+  input_per_1m: z.number().nonnegative(),
+  output_per_1m: z.number().nonnegative(),
+  cache_read_per_1m: z.number().nonnegative().nullable(),
+  effective_from: z.string(),
+  source_label: z.string(),
+});
+export type PriceVersion = z.infer<typeof PriceVersionSchema>;
+
+export const CurrencyCostSummarySchema = z.object({
+  currency: z.string(),
+  confirmed_total: z.string(),
+  api_actual: z.string(),
+  subscription_actual: z.string(),
+  refunds_and_adjustments: z.string(),
+  estimated_api_cost: z.string().nullable(),
+  measurement_note: z.string(),
+});
+export type CurrencyCostSummary = z.infer<typeof CurrencyCostSummarySchema>;
+
+export const UsageSummarySchema = z.object({
+  generated_at: z.string(),
+  time_range: TimeRangeSchema,
+  timezone: z.string(),
+  totals: z.object({
+    request_count: z.number().int().nonnegative(),
+    total_tokens: z.number().int().nonnegative().nullable(),
+    input_tokens: z.number().int().nonnegative(),
+    output_tokens: z.number().int().nonnegative(),
+    cache_tokens: z.number().int().nonnegative(),
+    reasoning_tokens: z.number().int().nonnegative().nullable(),
+    measurement: MeasurementSchema,
+    coverage: CoverageSchema,
+  }),
+  by_provider: z.array(
+    z.object({
+      provider: z.string(),
+      request_count: z.number().int().nonnegative(),
+      total_tokens: z.number().int().nonnegative(),
+      input_tokens: z.number().int().nonnegative(),
+      output_tokens: z.number().int().nonnegative(),
+      cache_tokens: z.number().int().nonnegative(),
+      estimated_cost_usd: z.string().nullable(),
+      measurement: MeasurementSchema,
+    }),
+  ),
+  by_model: z.array(
+    z.object({
+      provider: z.string(),
+      model: z.string(),
+      request_count: z.number().int().nonnegative(),
+      total_tokens: z.number().int().nonnegative(),
+      input_tokens: z.number().int().nonnegative(),
+      output_tokens: z.number().int().nonnegative(),
+      cache_tokens: z.number().int().nonnegative(),
+      estimated_cost_usd: z.string().nullable(),
+      measurement: MeasurementSchema,
+    }),
+  ),
+  daily_trend: z.array(
+    z.object({
+      date: z.string(),
+      total_tokens: z.number().int().nonnegative(),
+      input_tokens: z.number().int().nonnegative(),
+      output_tokens: z.number().int().nonnegative(),
+      cache_tokens: z.number().int().nonnegative(),
+      request_count: z.number().int().nonnegative(),
+    }),
+  ),
+  costs_by_currency: z.array(CurrencyCostSummarySchema),
+  quotas: z.array(QuotaSnapshotRecordSchema),
+});
+export type UsageSummary = z.infer<typeof UsageSummarySchema>;
+
 export const OverviewSnapshotSchema = z.object({
   generated_at: z.string(),
   time_range: TimeRangeSchema,
@@ -242,6 +493,7 @@ export const OverviewSnapshotSchema = z.object({
         id: z.string(),
         provider: z.string(),
         source: z.string(),
+        account_label: z.string(),
         status: z.enum(['connected', 'needs_auth', 'degraded', 'disconnected']),
         last_sync_at: z.string().nullable(),
       }),
@@ -254,6 +506,13 @@ export const OverviewSnapshotSchema = z.object({
     active_agents: MetricValueSchema,
     completed_tasks_today: MetricValueSchema,
   }),
+  daily_trend: z.array(
+    z.object({
+      date: z.string(),
+      total_tokens: z.number().int().nonnegative(),
+      request_count: z.number().int().nonnegative(),
+    }),
+  ),
   recent_events: z.array(EventEnvelopeSchema),
   alerts: z.array(
     z.object({
@@ -268,44 +527,6 @@ export const OverviewSnapshotSchema = z.object({
 });
 export type OverviewSnapshot = z.infer<typeof OverviewSnapshotSchema>;
 
-export const LogEntrySchema = z.object({
-  id: z.string(),
-  timestamp: z.string(),
-  level: z.enum(['debug', 'info', 'warn', 'error']),
-  component: z.string(),
-  message: z.string(),
-  request_id: z.string().optional(),
-  meta: z.record(z.unknown()).optional(),
-});
-export type LogEntry = z.infer<typeof LogEntrySchema>;
-
-export const UsageFactSchema = z.object({
-  schema_version: z.literal(1),
-  id: z.string(),
-  provider: z.string(),
-  source: z.string(),
-  source_kind: z.string(),
-  connection_id: z.string(),
-  account_id: z.string(),
-  workspace_id: z.string().nullable(),
-  run_id: z.string().nullable(),
-  model: z.string(),
-  source_record_id: z.string(),
-  granularity: z.enum(['request', 'hourly', 'daily', 'period']),
-  timestamp: z.string(),
-  observed_at: z.string(),
-  input_tokens: z.number().int().nonnegative().nullable(),
-  output_tokens: z.number().int().nonnegative().nullable(),
-  cache_tokens: z.number().int().nonnegative().nullable(),
-  reasoning_tokens: z.number().int().nonnegative().nullable(),
-  cost: z.string().nullable(),
-  currency: z.string().nullable(),
-  measurement: MeasurementSchema,
-  coverage: CoverageSchema,
-  parser_version: z.string(),
-});
-export type UsageFact = z.infer<typeof UsageFactSchema>;
-
 export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'kpi_summary', visible: true, order: 0 },
   { id: 'platform_status', visible: true, order: 1 },
@@ -319,13 +540,13 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
     id: 'overview',
     status: 'implemented',
     target_version: 'V0.1',
-    note: '全局状态总览、实时事件流、自定义卡片布局与可信度标识已接入本地服务。',
+    note: '全局状态总览、真实用量指标与趋势图、实时事件流与自定义卡片布局已上线。',
   },
   {
     id: 'usage',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.2',
-    note: 'Provider Adapter 采集框架、Token 核算、费用对账与额度监控计划在 V0.2 交付。',
+    note: 'Provider Adapter 采集、本机 Claude Code 扫描、Token/费用分离核算、额度监控与导入已实现。',
   },
   {
     id: 'agents',

@@ -267,6 +267,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       <span className="text-lg font-medium text-[var(--nx-text-muted)]">
                         {locale === 'zh-CN' ? '未知' : 'Unknown'}
                       </span>
+                    ) : item.metric.unit === 'USD' ? (
+                      `$${item.metric.value.toFixed(2)}`
                     ) : (
                       item.metric.value.toLocaleString()
                     )}
@@ -407,19 +409,61 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
           </div>
 
-          <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--nx-border-strong)] bg-[var(--nx-surface-elevated)]/40 py-10 text-center">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-400">
-              <Database className="h-5 w-5" />
+          {snapshot.daily_trend.length > 0 ? (
+            <div className="mt-4 h-44 w-full">
+              <svg
+                viewBox={`0 0 ${Math.max(snapshot.daily_trend.length * 64, 320)} 160`}
+                className="h-full w-full overflow-visible"
+              >
+                <defs>
+                  <linearGradient id="nxOvBar" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#6366f1" stopOpacity="0.95" />
+                    <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.35" />
+                  </linearGradient>
+                </defs>
+                {(() => {
+                  const maxVal = Math.max(1, ...snapshot.daily_trend.map((d) => d.total_tokens));
+                  return snapshot.daily_trend.map((d, idx) => {
+                    const h = Math.max(8, (d.total_tokens / maxVal) * 110);
+                    const x = idx * 64 + 16;
+                    const y = 132 - h;
+                    return (
+                      <g key={d.date}>
+                        <rect x={x} y={y} width={34} height={h} rx={8} fill="url(#nxOvBar)" />
+                        <text x={x + 17} y={y - 6} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
+                          {d.total_tokens >= 1000 ? `${(d.total_tokens / 1000).toFixed(1)}K` : d.total_tokens}
+                        </text>
+                        <text x={x + 17} y={150} textAnchor="middle" fill="#64748b" fontSize="10" fontFamily="monospace">
+                          {d.date.slice(5)}
+                        </text>
+                      </g>
+                    );
+                  });
+                })()}
+              </svg>
             </div>
-            <p className="mt-3 text-xs font-medium text-[var(--nx-text)]">
-              {locale === 'zh-CN' ? '等待 V0.2 Provider Adapter 采集真实用量' : 'Awaiting V0.2 Provider Adapter Telemetry'}
-            </p>
-            <p className="mt-1 max-w-md text-[11px] text-[var(--nx-text-muted)]">
-              {locale === 'zh-CN'
-                ? '统一数据契约（UsageFact）与 SQLite 存储底座已就绪。接入 OpenAI / Anthropic / Google / DeepSeek 后将自动呈现真实趋势图。'
-                : 'Unified UsageFact schema and SQLite WAL storage are ready. Real trends will appear once providers are authorized in V0.2.'}
-            </p>
-          </div>
+          ) : (
+            <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--nx-border-strong)] bg-[var(--nx-surface-elevated)]/40 py-10 text-center">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-400">
+                <Database className="h-5 w-5" />
+              </div>
+              <p className="mt-3 text-xs font-medium text-[var(--nx-text)]">
+                {locale === 'zh-CN' ? '暂无实测用量记录' : 'No Verified Telemetry Yet'}
+              </p>
+              <p className="mt-1 max-w-md text-[11px] text-[var(--nx-text-muted)]">
+                {locale === 'zh-CN'
+                  ? '前往「用量分析」添加本机 Claude Code / OpenRouter / API 连接，或导入官方 JSON/CSV 记录后，真实趋势图将立即呈现。'
+                  : 'Go to Usage to add a connection or import official JSON/CSV records.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('usage')}
+                className="mt-3 rounded-xl bg-indigo-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-400"
+              >
+                {locale === 'zh-CN' ? '前往配置数据源' : 'Configure Sources'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

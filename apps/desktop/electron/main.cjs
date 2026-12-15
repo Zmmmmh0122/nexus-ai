@@ -147,6 +147,40 @@ function registerIpcHandlers() {
   ipcMain.handle('nexus:logs:list', guard((limit) => serviceFetch(`/v1/logs?limit=${Number(limit) || 80}`)));
   ipcMain.handle('nexus:backup:create', guard(() => serviceFetch('/v1/backup', { method: 'POST' })));
   ipcMain.handle('nexus:export:create', guard(() => serviceFetch('/v1/export', { method: 'POST' })));
+
+  // V0.2 Usage Intelligence IPC
+  ipcMain.handle(
+    'nexus:usage:summary',
+    guard((range) => serviceFetch(`/v1/usage/summary${range ? `?range=${encodeURIComponent(range)}` : ''}`)),
+  );
+  ipcMain.handle(
+    'nexus:usage:import',
+    guard((payload) => serviceFetch('/v1/usage/import', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle('nexus:connections:list', guard(() => serviceFetch('/v1/connections')));
+  ipcMain.handle(
+    'nexus:connections:create',
+    guard((payload) => serviceFetch('/v1/connections', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:connections:sync',
+    guard((id) => serviceFetch(`/v1/connections/${encodeURIComponent(id)}/sync`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:connections:delete',
+    guard((id) => serviceFetch(`/v1/connections/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  ipcMain.handle('nexus:charges:list', guard(() => serviceFetch('/v1/charges')));
+  ipcMain.handle(
+    'nexus:charges:create',
+    guard((payload) => serviceFetch('/v1/charges', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle('nexus:quotas:list', guard(() => serviceFetch('/v1/quotas')));
+  ipcMain.handle(
+    'nexus:quotas:create',
+    guard((payload) => serviceFetch('/v1/quotas', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle('nexus:prices:list', guard(() => serviceFetch('/v1/prices')));
 }
 
 function createWindow() {
