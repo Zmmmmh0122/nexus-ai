@@ -1,12 +1,12 @@
 # HANDOFF.md — 开发现场与跨会话交接
 
-> 最后更新：2026-12-15 16:35 (+08:00)
+> 最后更新：2026-12-15 16:41 (+08:00)
 
 ## 当前开发版本
-- `v0.4.2`
+- `v0.4.3`
 
 ## 当前开发阶段
-- **V0.4.2 — 三大公司独立分栏、深紫热力图/环形图 UI 重构及权限修复（已完成并实测）**，下一阶段进入 **V0.5 — Workspace & Automation**。
+- **V0.4.3 — 新一代模型目录升级 + 本机新模型自动发现（已完成并验证）**，下一阶段进入 **V0.5 — Workspace & Automation**。
 
 ## 已完成的功能
 1. **V0.1 Foundation**：Monorepo、SQLite WAL、本地认证 HTTP + WebSocket 服务、Electron 安全桌面端、Chrome/Edge 扩展底座、桌面快捷方式、Antigravity Workspace Rules 与 7 份项目记忆文件。

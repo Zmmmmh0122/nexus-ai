@@ -41,8 +41,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ locale, onToast }) => {
   const [models, setModels] = useState<ModelCatalogRecord[]>([]);
   const [bindings, setBindings] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
+  const [providerFilter, setProviderFilter] = useState<string>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [compareIds, setCompareIds] = useState<string[]>(['mdl_claude_sonnet_4', 'mdl_gpt_4_1', 'mdl_gemini_2_5_pro']);
+  const [compareIds, setCompareIds] = useState<string[]>([
+    'mdl_gpt_6_3_astra',
+    'mdl_gemini_4_carbon',
+    'mdl_claude_opus_5_5',
+  ]);
 
   // Recommendation state
   const [recScenario, setRecScenario] = useState<ModelTaskScenario>('coding');
@@ -181,6 +186,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ locale, onToast }) => {
   };
 
   const filteredModels = models.filter((m) => {
+    if (providerFilter !== 'all' && m.provider !== providerFilter) return false;
     if (categoryFilter !== 'all' && m.category !== categoryFilter) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
@@ -252,6 +258,31 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ locale, onToast }) => {
       {/* TAB 1: MODEL CATALOG */}
       {tab === 'catalog' && (
         <div className="space-y-4">
+          {/* Company Separation Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {[
+              { id: 'all', label: '全部厂商', dot: 'bg-violet-400' },
+              { id: 'openai', label: 'OpenAI (GPT-6 系列)', dot: 'bg-emerald-400' },
+              { id: 'google', label: 'Google (Gemini 4 系列)', dot: 'bg-sky-400' },
+              { id: 'anthropic', label: 'Anthropic (Claude 5.5 系列)', dot: 'bg-amber-400' },
+              { id: 'deepseek', label: 'DeepSeek (V4 系列)', dot: 'bg-purple-400' },
+            ].map((co) => (
+              <button
+                key={co.id}
+                type="button"
+                onClick={() => setProviderFilter(co.id)}
+                className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                  providerFilter === co.id
+                    ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/30'
+                    : 'nx-card text-[var(--nx-text-secondary)] hover:text-[var(--nx-text)]'
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${co.dot}`} />
+                {co.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative w-full max-w-xs">
               <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-[var(--nx-text-muted)]" />

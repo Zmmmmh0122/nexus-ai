@@ -50,7 +50,7 @@ import {
   type UsageSummary,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 interface Migration {
   version: number;
@@ -444,6 +444,13 @@ const MIGRATIONS: Migration[] = [
       UPDATE settings SET dashboard_time_range = '7d' WHERE id = 1 AND version = 1;
     `,
   },
+  {
+    version: 6,
+    name: 'v0_4_3_upgrade_models_catalog_to_current_gen',
+    sql: `
+      DELETE FROM models_catalog WHERE is_custom = 0;
+    `,
+  },
 ];
 
 const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
@@ -683,7 +690,7 @@ export class NexusStorage {
   }
 
   private ensureDefaultModelsCatalog(): void {
-    const row = this.db.prepare('SELECT COUNT(*) as c FROM models_catalog').get() as { c: number };
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM models_catalog WHERE is_custom = 0').get() as { c: number };
     if (row.c > 0) return;
 
     const seeds: Array<{
@@ -704,80 +711,80 @@ export class NexusStorage {
       notes: string;
     }> = [
       {
-        id: 'mdl_claude_sonnet_4',
-        provider: 'anthropic',
-        model_id: 'claude-sonnet-4',
-        display_name: 'Claude Sonnet 4',
+        id: 'mdl_gpt_6_3_astra',
+        provider: 'openai',
+        model_id: 'gpt-6.3-astra',
+        display_name: 'GPT-6.3 Astra',
+        category: 'flagship',
+        ctx: 400000,
+        maxOut: 128000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 2.5,
+        outPrice: 10.0,
+        cachePrice: 0.5,
+        scenarios: ['coding', 'architecture', 'reasoning', 'multimodal'],
+        notes: 'OpenAI 新一代主力工程与智能体旗舰模型（Codex 默认主力）。',
+      },
+      {
+        id: 'mdl_gpt_6_2_sol',
+        provider: 'openai',
+        model_id: 'gpt-6.2-sol',
+        display_name: 'GPT-6.2 Sol',
+        category: 'reasoning',
+        ctx: 400000,
+        maxOut: 128000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 2.0,
+        outPrice: 8.0,
+        cachePrice: 0.4,
+        scenarios: ['reasoning', 'architecture', 'research'],
+        notes: '深度逻辑推演、复杂系统重构与算法验证模型。',
+      },
+      {
+        id: 'mdl_gpt_6_2_astra',
+        provider: 'openai',
+        model_id: 'gpt-6.2-astra',
+        display_name: 'GPT-6.2 Astra',
         category: 'coding',
-        ctx: 200000,
+        ctx: 400000,
         maxOut: 64000,
         vision: 1,
         tools: 1,
         reasoning: 1,
-        inPrice: 3.0,
-        outPrice: 15.0,
-        cachePrice: 0.3,
-        scenarios: ['coding', 'architecture', 'writing'],
-        notes: '主力代码工程与长上下文智能体协作首选。',
-      },
-      {
-        id: 'mdl_claude_opus_4',
-        provider: 'anthropic',
-        model_id: 'claude-opus-4',
-        display_name: 'Claude Opus 4',
-        category: 'flagship',
-        ctx: 200000,
-        maxOut: 32000,
-        vision: 1,
-        tools: 1,
-        reasoning: 1,
-        inPrice: 15.0,
-        outPrice: 75.0,
-        cachePrice: 1.5,
-        scenarios: ['architecture', 'reasoning', 'research'],
-        notes: '复杂架构设计、深度重构与高难度推理旗舰。',
-      },
-      {
-        id: 'mdl_gpt_4_1',
-        provider: 'openai',
-        model_id: 'gpt-4.1',
-        display_name: 'GPT-4.1',
-        category: 'coding',
-        ctx: 1000000,
-        maxOut: 32768,
-        vision: 1,
-        tools: 1,
-        reasoning: 0,
         inPrice: 2.0,
         outPrice: 8.0,
-        cachePrice: 0.5,
-        scenarios: ['coding', 'research', 'multimodal'],
-        notes: '1M 超长上下文与精准指令遵循。',
+        cachePrice: 0.4,
+        scenarios: ['coding', 'writing', 'fast_qa'],
+        notes: '高吞吐全栈开发与多步工具调用模型。',
       },
       {
-        id: 'mdl_openai_o3',
-        provider: 'openai',
-        model_id: 'o3',
-        display_name: 'OpenAI o3',
-        category: 'reasoning',
-        ctx: 200000,
-        maxOut: 100000,
-        vision: 1,
-        tools: 1,
-        reasoning: 1,
-        inPrice: 2.0,
-        outPrice: 8.0,
-        cachePrice: 0.5,
-        scenarios: ['reasoning', 'architecture', 'research'],
-        notes: '高强度算法、数学与多步逻辑验证。',
-      },
-      {
-        id: 'mdl_gemini_2_5_pro',
+        id: 'mdl_gemini_4_carbon',
         provider: 'google',
-        model_id: 'gemini-2.5-pro',
-        display_name: 'Gemini 2.5 Pro',
-        category: 'multimodal',
-        ctx: 1000000,
+        model_id: 'gemini-4-carbon',
+        display_name: 'Gemini 4 Carbon',
+        category: 'flagship',
+        ctx: 2000000,
+        maxOut: 131072,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 2.5,
+        outPrice: 15.0,
+        cachePrice: 0.5,
+        scenarios: ['architecture', 'reasoning', 'coding', 'multimodal'],
+        notes: 'Google Gemini 4 旗舰重型推理与大规模代码库分析模型（2M 上下文）。',
+      },
+      {
+        id: 'mdl_gemini_4_neon',
+        provider: 'google',
+        model_id: 'gemini-4-neon',
+        display_name: 'Gemini 4 Neon',
+        category: 'coding',
+        ctx: 2000000,
         maxOut: 65536,
         vision: 1,
         tools: 1,
@@ -785,65 +792,99 @@ export class NexusStorage {
         inPrice: 1.25,
         outPrice: 10.0,
         cachePrice: 0.31,
-        scenarios: ['research', 'multimodal', 'coding', 'architecture'],
-        notes: '百万上下文全模态分析与高性价比主力推理。',
+        scenarios: ['coding', 'research', 'multimodal', 'writing'],
+        notes: 'Gemini 4 高性价比全能主力，兼顾响应速度与深度多模态理解。',
       },
       {
-        id: 'mdl_gemini_2_5_flash',
+        id: 'mdl_gemini_4_hydrogen',
         provider: 'google',
-        model_id: 'gemini-2.5-flash',
-        display_name: 'Gemini 2.5 Flash',
+        model_id: 'gemini-4-hydrogen',
+        display_name: 'Gemini 4 Hydrogen',
         category: 'fast',
         ctx: 1000000,
         maxOut: 65536,
         vision: 1,
         tools: 1,
         reasoning: 1,
-        inPrice: 0.15,
-        outPrice: 0.6,
-        cachePrice: 0.0375,
-        scenarios: ['fast_qa', 'multimodal', 'writing'],
-        notes: '低延迟高频问答、批处理与轻量级工具调用。',
+        inPrice: 0.3,
+        outPrice: 1.2,
+        cachePrice: 0.075,
+        scenarios: ['fast_qa', 'coding', 'multimodal'],
+        notes: '极速低延迟分层推理模型，适合高频子任务与并行检索。',
       },
       {
-        id: 'mdl_deepseek_chat',
+        id: 'mdl_claude_opus_5_5',
+        provider: 'anthropic',
+        model_id: 'claude-opus-5-5',
+        display_name: 'Claude Opus 5.5',
+        category: 'flagship',
+        ctx: 500000,
+        maxOut: 64000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 5.0,
+        outPrice: 25.0,
+        cachePrice: 0.5,
+        scenarios: ['architecture', 'coding', 'reasoning', 'writing'],
+        notes: 'Anthropic 旗舰架构设计、复杂代码审查与长程自主智能体模型。',
+      },
+      {
+        id: 'mdl_claude_sonnet_5_5',
+        provider: 'anthropic',
+        model_id: 'claude-sonnet-5-5',
+        display_name: 'Claude Sonnet 5.5',
+        category: 'coding',
+        ctx: 500000,
+        maxOut: 64000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 3.0,
+        outPrice: 15.0,
+        cachePrice: 0.3,
+        scenarios: ['coding', 'writing', 'research'],
+        notes: '高频代码工程、前端交互实现与多工具编排主力。',
+      },
+      {
+        id: 'mdl_deepseek_v4_pro',
         provider: 'deepseek',
-        model_id: 'deepseek-chat',
-        display_name: 'DeepSeek V3',
+        model_id: 'deepseek-v4-pro',
+        display_name: 'DeepSeek V4 Pro',
+        category: 'reasoning',
+        ctx: 128000,
+        maxOut: 32768,
+        vision: 0,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 0.55,
+        outPrice: 2.19,
+        cachePrice: 0.14,
+        scenarios: ['reasoning', 'coding', 'architecture'],
+        notes: '新一代高性价比深度推理与代码工程模型。',
+      },
+      {
+        id: 'mdl_deepseek_v4_flash',
+        provider: 'deepseek',
+        model_id: 'deepseek-v4-flash',
+        display_name: 'DeepSeek V4 Flash',
         category: 'fast',
-        ctx: 64000,
-        maxOut: 8192,
+        ctx: 128000,
+        maxOut: 32768,
         vision: 0,
         tools: 1,
         reasoning: 0,
         inPrice: 0.27,
         outPrice: 1.1,
         cachePrice: 0.07,
-        scenarios: ['coding', 'writing', 'fast_qa'],
-        notes: '极高性价比的中英文日常编码与文本生成。',
-      },
-      {
-        id: 'mdl_deepseek_reasoner',
-        provider: 'deepseek',
-        model_id: 'deepseek-reasoner',
-        display_name: 'DeepSeek R1',
-        category: 'reasoning',
-        ctx: 64000,
-        maxOut: 8192,
-        vision: 0,
-        tools: 0,
-        reasoning: 1,
-        inPrice: 0.55,
-        outPrice: 2.19,
-        cachePrice: 0.14,
-        scenarios: ['reasoning', 'architecture'],
-        notes: '透明思维链深度推理与方案推演。',
+        scenarios: ['fast_qa', 'coding', 'writing'],
+        notes: '极速低成本日常编码、重构与双语写作模型。',
       },
     ];
 
     const now = new Date().toISOString();
     const stmt = this.db.prepare(
-      `INSERT INTO models_catalog (
+      `INSERT OR IGNORE INTO models_catalog (
         id, provider, model_id, display_name, category, context_window, max_output_tokens,
         supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
         cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
@@ -3544,6 +3585,45 @@ export class NexusStorage {
   // ===== V0.4 Model Center & Prompt Center =====
 
   public listModelsCatalog(): ModelCatalogRecord[] {
+    // Auto-discover any new models seen in local usage_facts so Model Center never lags behind local accounts!
+    const distinctUsed = this.db
+      .prepare('SELECT DISTINCT provider, model FROM usage_facts')
+      .all() as Array<{ provider: string; model: string }>;
+
+    const now = new Date().toISOString();
+    for (const u of distinctUsed) {
+      const normId = normalizeModelFamily(u.model);
+      if (!normId || normId.includes('unknown')) continue;
+      const exists = this.db
+        .prepare('SELECT id FROM models_catalog WHERE provider = ? AND lower(model_id) = lower(?) LIMIT 1')
+        .get(u.provider, normId);
+      if (!exists) {
+        const price = this.findPrice(u.provider, normId);
+        const prettyName = normId
+          .split('-')
+          .map((w) => (w.toLowerCase() === 'gpt' ? 'GPT' : w.charAt(0).toUpperCase() + w.slice(1)))
+          .join(' ');
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO models_catalog (
+              id, provider, model_id, display_name, category, context_window, max_output_tokens,
+              supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
+              cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
+            ) VALUES (?, ?, ?, ?, 'coding', 200000, 64000, 1, 1, 1, ?, ?, ?, 'USD', '["coding","reasoning"]', 0, '从本机账号使用记录自动发现并同步', ?)`,
+          )
+          .run(
+            `mdl_auto_${crypto.randomBytes(4).toString('hex')}`,
+            u.provider,
+            normId,
+            prettyName,
+            price?.input_per_1m ?? 2.0,
+            price?.output_per_1m ?? 8.0,
+            price?.cache_read_per_1m ?? 0.4,
+            now,
+          );
+      }
+    }
+
     const rows = this.db
       .prepare('SELECT * FROM models_catalog ORDER BY provider ASC, input_per_1m DESC')
       .all() as Array<{
@@ -3577,19 +3657,29 @@ export class NexusStorage {
 
     const usageStats = this.db
       .prepare(
-        `SELECT provider, model, COUNT(*) as reqs,
-                COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0) as toks
-         FROM usage_facts
-         GROUP BY provider, model`,
+        `SELECT provider, model, token_semantics_json, input_tokens, output_tokens, cache_tokens
+         FROM usage_facts`,
       )
-      .all() as Array<{ provider: string; model: string; reqs: number; toks: number }>;
+      .all() as Array<{
+      provider: string;
+      model: string;
+      token_semantics_json: string;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      cache_tokens: number | null;
+    }>;
 
     return rows.map((r) => {
       const matchedUsage = usageStats.filter(
-        (u) => u.provider === r.provider && u.model.toLowerCase().startsWith(r.model_id.toLowerCase()),
+        (u) =>
+          u.provider === r.provider &&
+          normalizeModelFamily(u.model).toLowerCase() === r.model_id.toLowerCase(),
       );
-      const reqs = matchedUsage.reduce((acc, u) => acc + u.reqs, 0);
-      const toks = matchedUsage.reduce((acc, u) => acc + u.toks, 0);
+      const reqs = matchedUsage.length;
+      const toks = matchedUsage.reduce((acc, u) => {
+        const sem = JSON.parse(u.token_semantics_json) as TokenSemantics;
+        return acc + computeEffectiveTotalTokens(u.input_tokens, u.output_tokens, u.cache_tokens, sem);
+      }, 0);
 
       return {
         id: r.id,

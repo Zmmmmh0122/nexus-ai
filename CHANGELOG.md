@@ -2,6 +2,14 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.4.3] - 2026-12-15
+
+### Changed
+- **升级模型中心（Model Center）至最新一代模型目录 + 本机自动发现机制**：
+  - SQLite V6 迁移自动清理旧版上一代内置模型（GPT-4.1 / o3 / Gemini 2.5 / Claude 4 / DeepSeek V3），全面升级为当前主力产品线：**OpenAI GPT-6.3 Astra / GPT-6.2 Sol / GPT-6.2 Astra**、**Google Gemini 4 Carbon / Neon / Hydrogen**、**Anthropic Claude Opus 5.5 / Sonnet 5.5**、**DeepSeek V4 Pro / V4 Flash**。
+  - 新增本机使用记录自动发现机制（`listModelsCatalog`）：未来本机 `.codex` / `.gemini` / `.claude` 出现任何新模型时自动入库并关联真实历史调用次数与累计 Token。
+  - `ModelsView.tsx` 新增顶部厂商独立筛选栏（OpenAI / Google / Anthropic / DeepSeek），横向对比默认预选三大公司当家旗舰（GPT-6.3 Astra vs Gemini 4 Carbon vs Claude Opus 5.5）。
+
 ## [0.4.2] - 2026-12-15
 
 ### Fixed
