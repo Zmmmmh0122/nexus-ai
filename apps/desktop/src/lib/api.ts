@@ -59,6 +59,13 @@ export interface NexusBridge {
     duplicates: number;
   }>;
   listConnections: () => Promise<{ items: ConnectionRecord[] }>;
+  discoverLocalAccounts: () => Promise<{
+    discovered_connections: number;
+    synced_connections: number;
+    inserted_facts: number;
+    quotas_updated: number;
+    details: string[];
+  }>;
   createConnection: (payload: CreateConnectionInput) => Promise<{ connection: ConnectionRecord; probe_detail: string }>;
   syncConnection: (id: string) => Promise<{
     status: string;
@@ -174,6 +181,7 @@ const browserFallbackBridge: NexusBridge = {
   getUsageSummary: (range) => browserFetch(`/v1/usage/summary${range ? `?range=${range}` : ''}`),
   importUsage: (payload) => browserFetch('/v1/usage/import', { method: 'POST', body: JSON.stringify(payload) }),
   listConnections: () => browserFetch('/v1/connections'),
+  discoverLocalAccounts: () => browserFetch('/v1/connections/discover-local', { method: 'POST' }),
   createConnection: (payload) => browserFetch('/v1/connections', { method: 'POST', body: JSON.stringify(payload) }),
   syncConnection: (id) => browserFetch(`/v1/connections/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
   deleteConnection: (id) => browserFetch(`/v1/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),

@@ -1,14 +1,22 @@
 import type { ProviderId, UsageFactInput } from '@nexus-ai/contracts';
 import { claudeCodeAdapter, parseClaudeCodeJsonlLines } from './claude-code.js';
+import { codexLocalAdapter, parseCodexSessionJsonl } from './codex-local.js';
+import { geminiLocalAdapter, parseGeminiLocalTranscriptLines } from './gemini-local.js';
 import { anthropicApiAdapter, geminiApiAdapter, openAiCompatibleAdapter } from './openai-compatible.js';
 import type { ProviderAdapter } from './types.js';
 
 export type { AdapterContext, CollectResult, ProbeResult, ProviderAdapter } from './types.js';
-export { parseClaudeCodeJsonlLines };
+export { parseClaudeCodeJsonlLines, parseCodexSessionJsonl, parseGeminiLocalTranscriptLines };
 
 export function resolveAdapter(provider: ProviderId, source: string): ProviderAdapter {
+  if (provider === 'openai' && (source === 'codex-local' || source === 'codex')) {
+    return codexLocalAdapter;
+  }
   if (provider === 'anthropic' && source === 'claude-code') {
     return claudeCodeAdapter;
+  }
+  if (provider === 'google' && (source === 'gemini-local' || source === 'gemini-cli')) {
+    return geminiLocalAdapter;
   }
   if (provider === 'anthropic') {
     return anthropicApiAdapter;

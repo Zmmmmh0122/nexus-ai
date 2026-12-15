@@ -8,6 +8,7 @@ const service = new NexusService({
   port,
   host,
   desktopBootstrapToken,
+  autoDiscoverLocalAccounts: process.env.NEXUS_AUTO_DISCOVER_LOCAL !== '0',
 });
 
 const info = await service.start();

@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('nexus', {
   getUsageSummary: (range) => ipcRenderer.invoke('nexus:usage:summary', range),
   importUsage: (payload) => ipcRenderer.invoke('nexus:usage:import', payload),
   listConnections: () => ipcRenderer.invoke('nexus:connections:list'),
+  discoverLocalAccounts: () => ipcRenderer.invoke('nexus:connections:discoverLocal'),
   createConnection: (payload) => ipcRenderer.invoke('nexus:connections:create', payload),
   syncConnection: (id) => ipcRenderer.invoke('nexus:connections:sync', id),
   deleteConnection: (id) => ipcRenderer.invoke('nexus:connections:delete', id),

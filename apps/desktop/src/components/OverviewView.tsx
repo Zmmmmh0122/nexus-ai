@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Zap,
 } from 'lucide-react';
 import type {
   DashboardCardConfig,
@@ -33,6 +34,7 @@ interface OverviewViewProps {
   onChangeTimeRange: (range: TimeRange) => void;
   onToggleCard: (cardId: string) => void;
   onRefresh: () => void;
+  onSyncLocalAccounts: () => void;
   onNavigate: (id: ModuleId) => void;
 }
 
@@ -77,6 +79,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onChangeTimeRange,
   onToggleCard,
   onRefresh,
+  onSyncLocalAccounts,
   onNavigate,
 }) => {
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -218,6 +221,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             )}
           </div>
 
+          {/* 1-Click Local Account Sync */}
+          <button
+            type="button"
+            onClick={onSyncLocalAccounts}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-500/25 transition-colors hover:bg-indigo-400"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            {locale === 'zh-CN' ? '同步本机账号' : 'Sync Local Accounts'}
+          </button>
+
           {/* Refresh */}
           <button
             type="button"
@@ -313,29 +326,47 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {TARGET_PLATFORMS.map((p) => (
-                <div
-                  key={p.id}
-                  className="nx-surface-elevated flex items-center justify-between rounded-xl px-3.5 py-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br text-xs font-bold ${p.accent}`}
-                    >
-                      {p.name.slice(0, 2).toUpperCase()}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-[var(--nx-text)]">{p.name}</div>
-                      <div className="text-[10px] text-[var(--nx-text-muted)]">
-                        {locale === 'zh-CN' ? '未连接 · 独立 Adapter' : 'Not connected · Adapter'}
+              {TARGET_PLATFORMS.map((p) => {
+                const matched = snapshot.connections.items.find((c) => c.provider === p.id);
+                const isConnected = matched?.status === 'connected';
+                return (
+                  <div
+                    key={p.id}
+                    className="nx-surface-elevated flex items-center justify-between rounded-xl px-3.5 py-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br text-xs font-bold ${p.accent}`}
+                      >
+                        {p.name.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-medium text-[var(--nx-text)]">
+                          {matched?.account_label ?? p.name}
+                        </div>
+                        <div className="truncate text-[10px] text-[var(--nx-text-muted)]">
+                          {isConnected
+                            ? matched?.last_sync_at
+                              ? `本机账号已同步 · ${new Date(matched.last_sync_at).toLocaleTimeString()}`
+                              : '本机账号已连接'
+                            : locale === 'zh-CN'
+                              ? '未检测到本机登录或通过扩展观测'
+                              : 'Not detected locally'}
+                        </div>
                       </div>
                     </div>
+                    <span
+                      className={`nx-mono shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        isConnected
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'border border-[var(--nx-border)] text-[var(--nx-text-muted)]'
+                      }`}
+                    >
+                      {isConnected ? (locale === 'zh-CN' ? '已连接' : 'Live') : locale === 'zh-CN' ? '待接入' : 'Idle'}
+                    </span>
                   </div>
-                  <span className="nx-mono shrink-0 rounded-md border border-[var(--nx-border)] px-2 py-0.5 text-[10px] text-[var(--nx-text-muted)]">
-                    {p.phase}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

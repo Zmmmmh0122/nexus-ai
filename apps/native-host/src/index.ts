@@ -75,6 +75,18 @@ async function handleMessage(msg: {
     return res.json();
   }
 
+  if (msg.action === 'submit_observation') {
+    const res = await fetch(`${baseUrl}/v1/observations`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(msg.payload ?? {}),
+    });
+    return res.json();
+  }
+
   return { error: 'ACTION_NOT_ALLOWED' };
 }
 

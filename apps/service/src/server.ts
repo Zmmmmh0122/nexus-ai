@@ -47,6 +47,7 @@ export interface NexusServiceOptions {
   port?: number;
   host?: string;
   desktopBootstrapToken?: string;
+  autoDiscoverLocalAccounts?: boolean;
 }
 
 interface WsClientSession {
@@ -102,6 +103,7 @@ export class NexusService {
 
   private readonly host: string;
   private readonly requestedPort: number;
+  private readonly autoDiscoverLocal: boolean;
   private boundPort = 0;
   private startedAt = Date.now();
   private httpServer: http.Server | null = null;
@@ -113,6 +115,7 @@ export class NexusService {
     this.instanceId = `svc_${crypto.randomBytes(6).toString('hex')}`;
     this.host = options.host ?? '127.0.0.1';
     this.requestedPort = options.port ?? 0;
+    this.autoDiscoverLocal = options.autoDiscoverLocalAccounts ?? false;
     this.paths = resolveNexusPaths(options.dataDir);
     this.storage = new NexusStorage(this.paths.dbFile);
     this.vault = new WindowsCredentialVault(this.paths.vault);
@@ -225,7 +228,117 @@ export class NexusService {
       meta: { instance_id: this.instanceId, sqlite_wal: this.storage.walEnabled },
     });
 
+    if (this.autoDiscoverLocal) {
+      void this.discoverAndSyncLocalAccounts('cli_desktop_primary', 'boot_autodiscover').catch((err) => {
+        this.logger.warn('autodiscover', `Initial local account scan skipped: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+
     return { host: this.host, port: this.boundPort, desktopToken: this.desktopToken };
+  }
+
+  public async discoverAndSyncLocalAccounts(
+    actorClientId: string,
+    requestId: string,
+  ): Promise<{
+    discovered_connections: number;
+    synced_connections: number;
+    inserted_facts: number;
+    quotas_updated: number;
+    details: string[];
+  }> {
+    const presets: Array<{
+      provider: 'openai' | 'anthropic' | 'google';
+      source: string;
+      label: string;
+    }> = [
+      { provider: 'openai', source: 'codex-local', label: '本机 ChatGPT / Codex 账号' },
+      { provider: 'anthropic', source: 'claude-code', label: '本机 Claude Code 账号' },
+      { provider: 'google', source: 'gemini-local', label: '本机 Gemini / Antigravity 账号' },
+    ];
+
+    let discoveredCount = 0;
+    let syncedCount = 0;
+    let totalInsertedFacts = 0;
+    let totalQuotas = 0;
+    const details: string[] = [];
+
+    const existingList = this.storage.listConnections();
+
+    for (const p of presets) {
+      let targetConn = existingList.find((c) => c.provider === p.provider && c.source === p.source);
+      const adapter = resolveAdapter(p.provider, p.source);
+      const probe = await adapter.probe({
+        connectionId: targetConn?.id ?? 'probe',
+        accountId: targetConn?.account_id ?? 'probe',
+        provider: p.provider,
+        source: p.source,
+        endpointUrl: null,
+        localPath: null,
+        apiKey: null,
+      });
+
+      if (!targetConn && probe.status === 'connected') {
+        const created = this.storage.createConnection({
+          provider: p.provider,
+          source: p.source,
+          accountLabel: p.label,
+          endpointUrl: null,
+          localPath: null,
+          vaultRef: null,
+          status: probe.status,
+          capabilities: probe.capabilities,
+          lastError: null,
+          actorClientId,
+          requestId,
+        });
+        this.eventBus.publish(created.event);
+        targetConn = created.connection;
+        discoveredCount++;
+      }
+
+      if (targetConn && probe.status === 'connected') {
+        const internal = this.storage.getConnectionInternal(targetConn.id)!;
+        const collected = await adapter.collect({
+          connectionId: internal.id,
+          accountId: internal.account_id,
+          provider: internal.provider,
+          source: internal.source,
+          endpointUrl: internal.endpoint_url,
+          localPath: internal.local_path,
+          apiKey: null,
+        });
+
+        if (collected.usageFacts.length > 0) {
+          const resIngest = this.storage.ingestUsageFacts(collected.usageFacts, requestId);
+          totalInsertedFacts += resIngest.inserted;
+          if (resIngest.event) this.eventBus.publish(resIngest.event);
+        }
+        for (const q of collected.quotas) {
+          const qRes = this.storage.recordQuotaSnapshot(q, requestId);
+          if (qRes.event) {
+            totalQuotas++;
+            this.eventBus.publish(qRes.event);
+          }
+        }
+        this.storage.updateConnectionStatus(internal.id, {
+          status: 'connected',
+          capabilities: probe.capabilities,
+          lastSyncAt: new Date().toISOString(),
+          lastError: null,
+        });
+        syncedCount++;
+        details.push(collected.detail);
+      }
+    }
+
+    return {
+      discovered_connections: discoveredCount,
+      synced_connections: syncedCount,
+      inserted_facts: totalInsertedFacts,
+      quotas_updated: totalQuotas,
+      details,
+    };
   }
 
   public async stop(): Promise<void> {
@@ -726,6 +839,70 @@ export class NexusService {
         return;
       }
 
+      if (method === 'POST' && pathname === '/v1/connections/discover-local') {
+        if (!this.requireScope(client, 'connections.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing connections.manage scope', requestId);
+          return;
+        }
+        const summary = await this.discoverAndSyncLocalAccounts(client.client_id, requestId);
+        this.logger.info('autodiscover', `Local account sync completed: +${summary.inserted_facts} usage facts`, {
+          request_id: requestId,
+        });
+        this.sendJson(res, 200, summary, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/observations') {
+        if (!this.requireScope(client, 'observations.submit') && !this.requireScope(client, 'usage.write')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing observations.submit scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as {
+          page_url?: string;
+          provider?: string;
+          quota_scope?: string;
+          window_id?: string;
+          percent_used?: number;
+          used_value?: number;
+          limit_value?: number;
+          unit?: string;
+        };
+        const host = raw.page_url ? new URL(raw.page_url).hostname : 'browser-page';
+        const provider =
+          raw.provider ??
+          (host.includes('chatgpt') || host.includes('openai')
+            ? 'openai'
+            : host.includes('claude')
+              ? 'anthropic'
+              : host.includes('gemini') || host.includes('google')
+                ? 'google'
+                : host.includes('cursor')
+                  ? 'cursor'
+                  : 'deepseek');
+
+        const { snapshot, event } = this.storage.recordQuotaSnapshot(
+          {
+            account_id: `acct_web_${provider}`,
+            provider,
+            quota_scope: raw.quota_scope || `${host} 网页账号`,
+            window_id: raw.window_id || 'web_observed',
+            window_type: 'unknown',
+            unit: raw.unit || '%',
+            limit_value: raw.limit_value ?? (raw.percent_used !== undefined ? 100 : null),
+            used_value: raw.used_value ?? raw.percent_used ?? null,
+            remaining_value:
+              raw.percent_used !== undefined ? Math.max(0, Number((100 - raw.percent_used).toFixed(1))) : null,
+            percent_used: raw.percent_used ?? null,
+            measurement: 'observed',
+            source_label: `浏览器可见页面采集 (${host})`,
+          },
+          requestId,
+        );
+        if (event) this.eventBus.publish(event);
+        this.sendJson(res, 201, snapshot, requestId);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/v1/connections') {
         if (!this.requireScope(client, 'connections.manage')) {
           this.sendError(res, 403, 'FORBIDDEN', 'Missing connections.manage scope', requestId);
@@ -814,7 +991,7 @@ export class NexusService {
         }
         for (const q of collected.quotas) {
           const { event } = this.storage.recordQuotaSnapshot(q, requestId);
-          this.eventBus.publish(event);
+          if (event) this.eventBus.publish(event);
         }
 
         const now = new Date().toISOString();
@@ -923,7 +1100,7 @@ export class NexusService {
           return;
         }
         const { snapshot, event } = this.storage.recordQuotaSnapshot(parsed.data, requestId);
-        this.eventBus.publish(event);
+        if (event) this.eventBus.publish(event);
         this.sendJson(res, 201, snapshot, requestId);
         return;
       }

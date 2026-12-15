@@ -303,4 +303,126 @@ describe('Nexus AI V0.2 Usage Intelligence (A02–A05)', () => {
       await service.stop();
     }
   });
+
+  it('Codex & Gemini local account adapters sync zero-API-key session tokens, reasoning tokens, and 5h/weekly subscription quotas', async () => {
+    const dir = createTempDir();
+    const codexRoot = path.join(dir, 'mock-codex');
+    const codexSessions = path.join(codexRoot, 'sessions');
+    fs.mkdirSync(codexSessions, { recursive: true });
+    const nowIso = new Date().toISOString();
+
+    fs.writeFileSync(
+      path.join(codexSessions, 'rollout-1.jsonl'),
+      [
+        JSON.stringify({ timestamp: nowIso, type: 'turn_context', payload: { model: 'gpt-6.3-astra' } }),
+        JSON.stringify({
+          timestamp: nowIso,
+          type: 'event_msg',
+          payload: {
+            type: 'token_count',
+            info: {
+              last_token_usage: {
+                input_tokens: 15000,
+                cached_input_tokens: 9000,
+                output_tokens: 500,
+                reasoning_output_tokens: 120,
+                total_tokens: 15500,
+              },
+              total_token_usage: { total_tokens: 15500 },
+            },
+            rate_limits: {
+              plan_type: 'plus',
+              primary: { used_percent: 12, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 7200 },
+              secondary: { used_percent: 89, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 },
+            },
+          },
+        }),
+      ].join('\n'),
+      'utf8',
+    );
+
+    const geminiRoot = path.join(dir, 'mock-gemini');
+    const agyLogDir = path.join(geminiRoot, 'antigravity', 'brain', 'conv-1', '.system_generated', 'logs');
+    fs.mkdirSync(agyLogDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(agyLogDir, 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 1,
+        created_at: nowIso,
+        model: 'gemini-4-neon-medium',
+        input_tokens: 3000,
+        cache_read_tokens: 12000,
+        output_tokens: 800,
+      }),
+      'utf8',
+    );
+
+    const service = new NexusService({ dataDir: dir, port: 0 });
+    const { port, desktopToken } = await service.start();
+    const headers = { Authorization: `Bearer ${desktopToken}`, 'Content-Type': 'application/json' };
+
+    try {
+      const c1 = (await (
+        await fetch(`http://127.0.0.1:${port}/v1/connections`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            provider: 'openai',
+            source: 'codex-local',
+            account_label: 'Local Codex Plus',
+            local_path: codexRoot,
+          }),
+        })
+      ).json()) as { connection: { id: string } };
+
+      const c2 = (await (
+        await fetch(`http://127.0.0.1:${port}/v1/connections`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            provider: 'google',
+            source: 'gemini-local',
+            account_label: 'Local Gemini',
+            local_path: geminiRoot,
+          }),
+        })
+      ).json()) as { connection: { id: string } };
+
+      const s1 = (await (
+        await fetch(`http://127.0.0.1:${port}/v1/connections/${c1.connection.id}/sync`, { method: 'POST', headers })
+      ).json()) as { inserted_facts: number; quotas_updated: number };
+      expect(s1.inserted_facts).toBe(1);
+      expect(s1.quotas_updated).toBe(2);
+
+      const s2 = (await (
+        await fetch(`http://127.0.0.1:${port}/v1/connections/${c2.connection.id}/sync`, { method: 'POST', headers })
+      ).json()) as { inserted_facts: number };
+      expect(s2.inserted_facts).toBe(1);
+
+      // Also test browser extension visible web quota observation (zero cookie access)
+      const obsRes = await fetch(`http://127.0.0.1:${port}/v1/observations`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          page_url: 'https://claude.ai/settings/usage',
+          quota_scope: 'Claude Web 5h',
+          percent_used: 42,
+        }),
+      });
+      expect(obsRes.status).toBe(201);
+
+      const sumRes = await fetch(`http://127.0.0.1:${port}/v1/usage/summary?range=24h`, { headers });
+      const summary = (await sumRes.json()) as {
+        totals: { total_tokens: number; reasoning_tokens: number };
+        quotas: Array<{ window_id: string; percent_used: number | null }>;
+      };
+      // Codex: 15500 (cache included) + Gemini: 3000 + 12000 + 800 (cache separate) = 31300
+      expect(summary.totals.total_tokens).toBe(31300);
+      expect(summary.totals.reasoning_tokens).toBe(120);
+      expect(summary.quotas.some((q) => q.window_id === 'weekly' && q.percent_used === 89)).toBe(true);
+      expect(summary.quotas.some((q) => q.window_id === 'web_observed' && q.percent_used === 42)).toBe(true);
+    } finally {
+      await service.stop();
+    }
+  });
 });

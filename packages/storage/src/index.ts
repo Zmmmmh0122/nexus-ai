@@ -1879,10 +1879,24 @@ export class NexusStorage {
   public recordQuotaSnapshot(
     input: CreateQuotaSnapshotInput,
     requestId?: string,
-  ): { snapshot: QuotaSnapshotRecord; event: EventEnvelope } {
+  ): { snapshot: QuotaSnapshotRecord; event: EventEnvelope | null } {
     return this.inTransaction(() => {
-      const id = `qta_${crypto.randomBytes(6).toString('hex')}`;
       const observedAt = input.observed_at ?? new Date().toISOString();
+      const dup = this.db
+        .prepare(
+          `SELECT id FROM quota_snapshots
+           WHERE account_id = ? AND quota_scope = ? AND window_id = ? AND observed_at = ?
+           LIMIT 1`,
+        )
+        .get(input.account_id, input.quota_scope, input.window_id, observedAt) as { id: string } | undefined;
+
+      if (dup) {
+        const all = this.listLatestQuotas();
+        const existing = all.find((q) => q.id === dup.id) ?? all[0]!;
+        return { snapshot: existing, event: null };
+      }
+
+      const id = `qta_${crypto.randomBytes(6).toString('hex')}`;
 
       this.db
         .prepare(

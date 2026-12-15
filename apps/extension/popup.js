@@ -8,6 +8,8 @@ const promptSelect = document.getElementById('prompt-select');
 const varsBox = document.getElementById('vars-box');
 const previewBox = document.getElementById('preview-box');
 const insertBtn = document.getElementById('insert-btn');
+const observeSection = document.getElementById('observe-section');
+const observeBtn = document.getElementById('observe-btn');
 
 let currentPairingId = null;
 let sharedPrompts = [];
@@ -46,6 +48,7 @@ function loadSharedPrompts() {
     if (res && res.ok && res.data && Array.isArray(res.data.items)) {
       sharedPrompts = res.data.items;
       promptSection.style.display = 'block';
+      if (observeSection) observeSection.style.display = 'block';
       pairBtn.style.display = 'none';
       promptSelect.innerHTML = '';
       sharedPrompts.forEach((p) => {
@@ -138,3 +141,44 @@ insertBtn.addEventListener('click', async () => {
     });
   });
 });
+
+if (observeBtn) {
+  observeBtn.addEventListener('click', async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || !tab.id || !tab.url) return;
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const visibleText = document.body ? document.body.innerText : '';
+        const pctMatch = visibleText.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+        return {
+          title: document.title,
+          percent: pctMatch ? Math.min(100, Number(pctMatch[1])) : null,
+        };
+      },
+    });
+
+    const extracted = results && results[0] && results[0].result;
+    if (!extracted || extracted.percent === null) {
+      detailEl.textContent = '当前页面未找到可见的百分比额度数字。';
+      return;
+    }
+
+    chrome.runtime.sendMessage(
+      {
+        type: 'NEXUS_SUBMIT_OBSERVATION',
+        payload: {
+          page_url: tab.url,
+          quota_scope: extracted.title.slice(0, 60) || '网页可见额度',
+          percent_used: extracted.percent,
+        },
+      },
+      (res) => {
+        if (res && res.ok) {
+          detailEl.textContent = `已同步可见额度：已用 ${extracted.percent}%（标记为网页观测值）`;
+        }
+      },
+    );
+  });
+}

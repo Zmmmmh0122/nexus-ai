@@ -53,5 +53,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'NEXUS_SUBMIT_OBSERVATION') {
+    callNative({ action: 'submit_observation', payload: message.payload }, sendResponse);
+    return true;
+  }
+
   return false;
 });

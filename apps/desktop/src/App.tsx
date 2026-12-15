@@ -121,6 +121,24 @@ export const App: React.FC = () => {
     void handleUpdateSettings({ dashboard_cards: nextCards });
   };
 
+  const handleSyncLocalAccounts = async () => {
+    setLoading(true);
+    try {
+      const res = await api.discoverLocalAccounts();
+      await refreshAll();
+      showToast(
+        res.details.length > 0
+          ? res.details.join(' · ')
+          : `已同步 ${res.synced_connections} 个本机账号`,
+        'success',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Local account sync failed', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="nx-app-shell flex h-screen w-screen overflow-hidden">
       <Sidebar
@@ -155,6 +173,7 @@ export const App: React.FC = () => {
               onChangeTimeRange={(range) => void handleUpdateSettings({ dashboard_time_range: range })}
               onToggleCard={handleToggleCard}
               onRefresh={() => void refreshAll()}
+              onSyncLocalAccounts={() => void handleSyncLocalAccounts()}
               onNavigate={setActiveModule}
             />
           )}

@@ -12,6 +12,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ChargeRecord,
@@ -61,10 +62,10 @@ export const UsageView: React.FC<UsageViewProps> = ({
   const [addConnOpen, setAddConnOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
 
-  // Add connection form
-  const [connProvider, setConnProvider] = useState<ProviderId>('anthropic');
-  const [connSource, setConnSource] = useState('claude-code');
-  const [connLabel, setConnLabel] = useState('本机 Claude Code');
+  // Add connection form (defaults to zero-API-key local ChatGPT / Codex account!)
+  const [connProvider, setConnProvider] = useState<ProviderId>('openai');
+  const [connSource, setConnSource] = useState('codex-local');
+  const [connLabel, setConnLabel] = useState('本机 ChatGPT / Codex 账号');
   const [connKey, setConnKey] = useState('');
   const [connEndpoint, setConnEndpoint] = useState('');
   const [connLocalPath, setConnLocalPath] = useState('');
@@ -114,10 +115,22 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
   const handleProviderPresetChange = (preset: string) => {
     switch (preset) {
+      case 'codex-local':
+        setConnProvider('openai');
+        setConnSource('codex-local');
+        setConnLabel('本机 ChatGPT / Codex 账号');
+        setConnEndpoint('');
+        break;
       case 'claude-code':
         setConnProvider('anthropic');
         setConnSource('claude-code');
-        setConnLabel('本机 Claude Code');
+        setConnLabel('本机 Claude Code 账号');
+        setConnEndpoint('');
+        break;
+      case 'gemini-local':
+        setConnProvider('google');
+        setConnSource('gemini-local');
+        setConnLabel('本机 Gemini / Antigravity 账号');
         setConnEndpoint('');
         break;
       case 'openrouter':
@@ -193,6 +206,25 @@ export const UsageView: React.FC<UsageViewProps> = ({
       onToast(err instanceof Error ? err.message : 'Sync failed', 'error');
     } finally {
       setSyncingId(null);
+    }
+  };
+
+  const handleDiscoverLocal = async () => {
+    setLoading(true);
+    try {
+      const res = await api.discoverLocalAccounts();
+      onToast(
+        res.details.length > 0
+          ? res.details.join(' · ')
+          : `已扫描 ${res.synced_connections} 个本机账号`,
+        'success',
+      );
+      await loadAll();
+      onDataChanged();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Local account scan failed', 'error');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -316,11 +348,20 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setAddConnOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white shadow-sm shadow-indigo-500/25 hover:bg-indigo-400"
+            onClick={() => void handleDiscoverLocal()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-emerald-500/25 hover:bg-emerald-400"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {locale === 'zh-CN' ? '添加数据源' : 'Add Source'}
+            <Zap className="h-3.5 w-3.5" />
+            {locale === 'zh-CN' ? '一键同步本机账号' : 'Sync Local Accounts'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAddConnOpen(true)}
+            className="nx-card inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--nx-text)] hover:border-indigo-500/40"
+          >
+            <Plus className="h-3.5 w-3.5 text-indigo-400" />
+            {locale === 'zh-CN' ? '手动添加来源' : 'Add Source'}
           </button>
 
           <button
@@ -969,19 +1010,25 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block text-[var(--nx-text-secondary)]">数据源类型</label>
+                <label className="block text-[var(--nx-text-secondary)]">数据源类型（优先推荐免密钥本机账号）</label>
                 <select
                   onChange={(e) => handleProviderPresetChange(e.target.value)}
-                  defaultValue="claude-code"
+                  defaultValue="codex-local"
                   className="nx-surface-elevated mt-1 w-full rounded-xl px-3 py-2 text-[var(--nx-text)]"
                 >
-                  <option value="claude-code">Claude Code 本机日志扫描（免密钥）</option>
-                  <option value="openrouter">OpenRouter API（支持真实额度同步）</option>
-                  <option value="openai">OpenAI API</option>
-                  <option value="anthropic">Anthropic API</option>
-                  <option value="google">Google Gemini API</option>
-                  <option value="deepseek">DeepSeek API</option>
-                  <option value="custom">自定义 OpenAI 兼容端点</option>
+                  <optgroup label="免 API Key · 直接读取本机已登录账号">
+                    <option value="codex-local">ChatGPT / Codex 本机账号（含 5h 与每周真实订阅额度）</option>
+                    <option value="claude-code">Claude Code 本机账号（项目会话日志）</option>
+                    <option value="gemini-local">Google Gemini / Antigravity 本机账号</option>
+                  </optgroup>
+                  <optgroup label="可选 · 按量计费 API 密钥连接">
+                    <option value="openrouter">OpenRouter API（Key 额度同步）</option>
+                    <option value="openai">OpenAI API</option>
+                    <option value="anthropic">Anthropic API</option>
+                    <option value="google">Google Gemini API</option>
+                    <option value="deepseek">DeepSeek API</option>
+                    <option value="custom">自定义 OpenAI 兼容端点</option>
+                  </optgroup>
                 </select>
               </div>
 
@@ -995,13 +1042,15 @@ export const UsageView: React.FC<UsageViewProps> = ({
                 />
               </div>
 
-              {connSource === 'claude-code' ? (
+              {connSource === 'codex-local' || connSource === 'claude-code' || connSource === 'gemini-local' ? (
                 <div>
-                  <label className="block text-[var(--nx-text-secondary)]">日志目录（留空默认扫描 %USERPROFILE%\.claude\projects）</label>
+                  <label className="block text-[var(--nx-text-secondary)]">
+                    本机目录（留空自动读取默认用户目录下的 .codex / .claude / .gemini）
+                  </label>
                   <input
                     value={connLocalPath}
                     onChange={(e) => setConnLocalPath(e.target.value)}
-                    placeholder="C:\Users\...\ .claude\projects"
+                    placeholder="留空自动识别当前 Windows 用户账号目录"
                     className="nx-surface-elevated nx-mono mt-1 w-full rounded-xl px-3 py-2 text-[var(--nx-text)]"
                   />
                 </div>

@@ -159,6 +159,10 @@ function registerIpcHandlers() {
   );
   ipcMain.handle('nexus:connections:list', guard(() => serviceFetch('/v1/connections')));
   ipcMain.handle(
+    'nexus:connections:discoverLocal',
+    guard(() => serviceFetch('/v1/connections/discover-local', { method: 'POST' })),
+  );
+  ipcMain.handle(
     'nexus:connections:create',
     guard((payload) => serviceFetch('/v1/connections', { method: 'POST', body: JSON.stringify(payload) })),
   );

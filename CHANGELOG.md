@@ -2,6 +2,15 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.4.1] - 2026-12-15
+
+### Added
+- **免 API Key 本机已登录账号自动识别与同步**：
+  - 新增 `codexLocalAdapter`（`packages/providers/src/codex-local.ts`）：直接读取本机 `~/.codex` 会话记录中的真实模型调用（含 `cached_input_tokens` 与 `reasoning_output_tokens`）以及 **ChatGPT Plus / Pro 5 小时与每周订阅剩余额度百分比及重置时间**。
+  - 新增 `geminiLocalAdapter`（`packages/providers/src/gemini-local.ts`）：直接读取本机 `~/.gemini`（含 Antigravity 与 Gemini CLI）会话真实 Token 消耗。
+  - 本地服务启动时自动发现并同步本机 `.codex`、`.claude`、`.gemini` 三大本地账号，同时在 `Overview` 与 `Usage` 顶栏提供 **「⚡ 一键同步本机账号」** 按钮。
+  - 浏览器扩展新增 **「同步当前页面可见额度」**（`/v1/observations`，零 Cookie 读取，采集网页可见百分比额度）。
+
 ## [0.4.0] - 2026-12-15
 
 ### Added
