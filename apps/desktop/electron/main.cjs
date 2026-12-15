@@ -53,9 +53,10 @@ async function waitForService(timeoutMs = 10000) {
 function startLocalService() {
   const rootDir = path.resolve(__dirname, '..', '..', '..');
   const serviceEntry = path.join(rootDir, 'apps', 'service', 'src', 'index.ts');
-  const tsxBin = path.join(rootDir, 'node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx');
+  const tsxCli = path.join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const nodeBin = process.platform === 'win32' ? 'node.exe' : 'node';
 
-  serviceChild = spawn(tsxBin, [serviceEntry], {
+  serviceChild = spawn(nodeBin, [tsxCli, serviceEntry], {
     cwd: rootDir,
     env: {
       ...process.env,
@@ -65,6 +66,10 @@ function startLocalService() {
     },
     stdio: 'ignore',
     windowsHide: true,
+  });
+
+  serviceChild.on('error', (err) => {
+    console.error('[nexus-desktop] Failed to start local service:', err);
   });
 }
 

@@ -4,6 +4,10 @@
 
 ## [0.1.0] - 2026-12-15
 
+### Fixed
+- 修复 Windows 下 Electron 主进程直接 spawn `tsx.cmd` 导致的 `Error: spawn EINVAL`（改用 `node.exe` 直接执行 `tsx/dist/cli.mjs`）。
+- 修复桌面端多次重启时 `cli_desktop_primary` 引导令牌未随新会话轮换的问题（新增 `rotateClientToken`）。
+
 ### Added
 - 初始化 `nexus-ai` Monorepo 架构与完整项目记忆文档（`PROJECT.md`、`ARCHITECTURE.md`、`TASKS.md`、`CHANGELOG.md`、`DECISIONS.md`、`AGENTS.md`、`HANDOFF.md`）。
 - 配置 Antigravity Workspace Rules（`.agents/rules/long-term-development.md`，`trigger: always_on`）。

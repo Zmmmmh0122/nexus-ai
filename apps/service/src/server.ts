@@ -99,20 +99,19 @@ export class NexusService {
   }
 
   private ensureDesktopBootstrapClient(providedToken?: string): string {
-    const existing = this.storage.listClients().find((c) => c.client_id === 'cli_desktop_primary' && c.status === 'active');
-    if (existing && providedToken) {
-      return providedToken;
-    }
+    const existing = this.storage.listClients().find((c) => c.client_id === 'cli_desktop_primary');
     const token = providedToken ?? `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
-    if (!existing) {
-      this.storage.registerClient({
-        clientId: 'cli_desktop_primary',
-        kind: 'desktop',
-        name: 'Nexus AI Desktop',
-        scopes: DESKTOP_SCOPES,
-        token,
-      });
+    if (existing) {
+      this.storage.rotateClientToken('cli_desktop_primary', token);
+      return token;
     }
+    this.storage.registerClient({
+      clientId: 'cli_desktop_primary',
+      kind: 'desktop',
+      name: 'Nexus AI Desktop',
+      scopes: DESKTOP_SCOPES,
+      token,
+    });
     return token;
   }
 

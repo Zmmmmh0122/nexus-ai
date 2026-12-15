@@ -484,6 +484,12 @@ export class NexusStorage {
     };
   }
 
+  public rotateClientToken(clientId: string, token: string): void {
+    this.db
+      .prepare(`UPDATE clients SET token_hash = ?, status = 'active', last_seen_at = ? WHERE client_id = ?`)
+      .run(hashToken(token), new Date().toISOString(), clientId);
+  }
+
   public authenticateToken(token: string): ClientRecord | null {
     const hash = hashToken(token);
     const row = this.db
