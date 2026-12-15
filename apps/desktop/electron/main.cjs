@@ -181,6 +181,71 @@ function registerIpcHandlers() {
     guard((payload) => serviceFetch('/v1/quotas', { method: 'POST', body: JSON.stringify(payload) })),
   );
   ipcMain.handle('nexus:prices:list', guard(() => serviceFetch('/v1/prices')));
+
+  // V0.3 Agent Management IPC
+  ipcMain.handle('nexus:agents:list', guard(() => serviceFetch('/v1/agents')));
+  ipcMain.handle('nexus:agents:discover', guard(() => serviceFetch('/v1/agents/discover', { method: 'POST' })));
+  ipcMain.handle(
+    'nexus:agents:create',
+    guard((payload) => serviceFetch('/v1/agents', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:agents:delete',
+    guard((id) => serviceFetch(`/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  ipcMain.handle('nexus:tasks:list', guard(() => serviceFetch('/v1/tasks')));
+  ipcMain.handle(
+    'nexus:tasks:create',
+    guard((payload) => serviceFetch('/v1/tasks', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:tasks:pipeline',
+    guard((payload) => serviceFetch('/v1/tasks/pipeline', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:tasks:update',
+    guard((id, payload) => serviceFetch(`/v1/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:tasks:start',
+    guard((id) => serviceFetch(`/v1/tasks/${encodeURIComponent(id)}/start`, { method: 'POST' })),
+  );
+  ipcMain.handle('nexus:approvals:list', guard(() => serviceFetch('/v1/approvals')));
+  ipcMain.handle(
+    'nexus:approvals:decide',
+    guard((id, decision, autoStart = true) =>
+      serviceFetch(`/v1/approvals/${encodeURIComponent(id)}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, auto_start: autoStart }),
+      }),
+    ),
+  );
+  ipcMain.handle('nexus:runs:list', guard(() => serviceFetch('/v1/runs')));
+  ipcMain.handle(
+    'nexus:runs:logs',
+    guard((runId, afterOffset = 0) =>
+      serviceFetch(`/v1/runs/${encodeURIComponent(runId)}/logs?after=${Number(afterOffset) || 0}`),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:runs:cancel',
+    guard((runId) => serviceFetch(`/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' })),
+  );
+  ipcMain.handle(
+    'nexus:runs:reconcile',
+    guard((runId, resolution) =>
+      serviceFetch(`/v1/runs/${encodeURIComponent(runId)}/reconcile`, {
+        method: 'POST',
+        body: JSON.stringify({ resolution }),
+      }),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:artifacts:list',
+    guard((taskId) =>
+      serviceFetch(`/v1/artifacts${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
+    ),
+  );
 }
 
 function createWindow() {

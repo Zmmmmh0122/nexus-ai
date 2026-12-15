@@ -1,20 +1,30 @@
 import type {
+  AgentRecord,
+  ApprovalRecord,
+  ArtifactRecord,
   ChargeRecord,
   ClientRecord,
   ConnectionRecord,
+  CreateAgentInput,
   CreateChargeInput,
   CreateConnectionInput,
+  CreatePipelineInput,
   CreateQuotaSnapshotInput,
+  CreateTaskInput,
   EventEnvelope,
   LogEntry,
   OverviewSnapshot,
   PairingRequestRecord,
   PriceVersion,
   QuotaSnapshotRecord,
+  RunLogChunk,
+  RunRecord,
   SessionInfo,
   Settings,
+  TaskRecord,
   TimeRange,
   UpdateSettingsInput,
+  UpdateTaskInput,
   UsageSummary,
 } from '@nexus-ai/contracts';
 
@@ -56,6 +66,27 @@ export interface NexusBridge {
   listQuotas: () => Promise<{ items: QuotaSnapshotRecord[] }>;
   createQuota: (payload: CreateQuotaSnapshotInput) => Promise<QuotaSnapshotRecord>;
   listPrices: () => Promise<{ items: PriceVersion[] }>;
+  // V0.3 Agent Management
+  listAgents: () => Promise<{ items: AgentRecord[] }>;
+  discoverAgents: () => Promise<{ items: AgentRecord[] }>;
+  createAgent: (payload: CreateAgentInput) => Promise<AgentRecord>;
+  deleteAgent: (id: string) => Promise<{ deleted: boolean }>;
+  listTasks: () => Promise<{ items: TaskRecord[] }>;
+  createTask: (payload: CreateTaskInput) => Promise<{ task: TaskRecord; approval?: ApprovalRecord }>;
+  createPipeline: (payload: CreatePipelineInput) => Promise<{ tasks: TaskRecord[] }>;
+  updateTask: (id: string, payload: UpdateTaskInput) => Promise<{ task: TaskRecord; invalidatedApprovals: number }>;
+  startTask: (id: string) => Promise<{ run: RunRecord }>;
+  listApprovals: () => Promise<{ items: ApprovalRecord[] }>;
+  decideApproval: (
+    id: string,
+    decision: 'approve' | 'reject',
+    autoStart?: boolean,
+  ) => Promise<{ approval: ApprovalRecord; task: TaskRecord; run: RunRecord | null }>;
+  listRuns: () => Promise<{ items: RunRecord[] }>;
+  listRunLogs: (runId: string, afterOffset?: number) => Promise<{ items: RunLogChunk[] }>;
+  cancelRun: (runId: string) => Promise<{ cancel_requested: boolean }>;
+  reconcileRun: (runId: string, resolution: 'failed' | 'cancelled') => Promise<{ run: RunRecord }>;
+  listArtifacts: (taskId?: string) => Promise<{ items: ArtifactRecord[] }>;
   onEvent: (callback: (msg: { kind: string; data?: EventEnvelope }) => void) => () => void;
 }
 
@@ -125,6 +156,33 @@ const browserFallbackBridge: NexusBridge = {
   listQuotas: () => browserFetch('/v1/quotas'),
   createQuota: (payload) => browserFetch('/v1/quotas', { method: 'POST', body: JSON.stringify(payload) }),
   listPrices: () => browserFetch('/v1/prices'),
+  listAgents: () => browserFetch('/v1/agents'),
+  discoverAgents: () => browserFetch('/v1/agents/discover', { method: 'POST' }),
+  createAgent: (payload) => browserFetch('/v1/agents', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteAgent: (id) => browserFetch(`/v1/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  listTasks: () => browserFetch('/v1/tasks'),
+  createTask: (payload) => browserFetch('/v1/tasks', { method: 'POST', body: JSON.stringify(payload) }),
+  createPipeline: (payload) => browserFetch('/v1/tasks/pipeline', { method: 'POST', body: JSON.stringify(payload) }),
+  updateTask: (id, payload) =>
+    browserFetch(`/v1/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  startTask: (id) => browserFetch(`/v1/tasks/${encodeURIComponent(id)}/start`, { method: 'POST' }),
+  listApprovals: () => browserFetch('/v1/approvals'),
+  decideApproval: (id, decision, autoStart = true) =>
+    browserFetch(`/v1/approvals/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, auto_start: autoStart }),
+    }),
+  listRuns: () => browserFetch('/v1/runs'),
+  listRunLogs: (runId, afterOffset = 0) =>
+    browserFetch(`/v1/runs/${encodeURIComponent(runId)}/logs?after=${afterOffset}`),
+  cancelRun: (runId) => browserFetch(`/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
+  reconcileRun: (runId, resolution) =>
+    browserFetch(`/v1/runs/${encodeURIComponent(runId)}/reconcile`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution }),
+    }),
+  listArtifacts: (taskId) =>
+    browserFetch(`/v1/artifacts${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
   onEvent: () => () => {},
 };
 

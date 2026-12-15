@@ -13,12 +13,12 @@ import type { Locale, ModuleId } from '@nexus-ai/contracts';
 import { MODULE_META } from '../lib/i18n';
 
 interface RoadmapModuleViewProps {
-  moduleId: Exclude<ModuleId, 'overview' | 'usage' | 'settings'>;
+  moduleId: Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'settings'>;
   locale: Locale;
 }
 
 const BLUEPRINTS: Record<
-  Exclude<ModuleId, 'overview' | 'usage' | 'settings'>,
+  Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'settings'>,
   {
     icon: React.ComponentType<{ className?: string }>;
     gradient: string;
@@ -29,40 +29,6 @@ const BLUEPRINTS: Record<
     guaranteesEn: string[];
   }
 > = {
-  agents: {
-    icon: Bot,
-    gradient: 'from-emerald-500/20 via-teal-500/10 to-transparent',
-    taglineZh: '统一管理 Claude Code、OpenAI Codex、Gemini CLI 与多 Agent 协同任务图',
-    taglineEn: 'Unified registry, runtime manager, and task DAG for Claude Code, Codex, and Gemini CLI.',
-    capabilities: [
-      {
-        titleZh: 'Agent Registry 能力探测',
-        titleEn: 'Agent Registry & Capability Probe',
-        descZh: '独立检测已安装、已登录、可执行与可控能力，按实测能力启用操作',
-        descEn: 'Verifies installation, auth, and lifecycle controls per CLI/ACP/MCP driver.',
-      },
-      {
-        titleZh: 'DAG 任务编排与并行执行',
-        titleEn: 'Task DAG & Parallel Execution',
-        descZh: '需求分析 → 架构设计 → 开发 → 测试 → 代码审查，显式任务协议交接产物',
-        descEn: 'Explicit handoff protocol and versioned artifacts between collaborating agents.',
-      },
-      {
-        titleZh: '实时监控与审批边界',
-        titleEn: 'Execution Monitor & Approvals',
-        descZh: '实时日志流、工具调用记录、文件写入与命令执行前强制人工审批',
-        descEn: 'Live logs, tool-call audit trail, and approval gates before mutating actions.',
-      },
-      {
-        titleZh: '崩溃核查与幂等恢复',
-        titleEn: 'Crash Reconciliation',
-        descZh: '服务重启后先核实受管进程与产物状态，杜绝重复扣费或覆盖文件',
-        descEn: 'Reconciles in-flight runs safely on restart without duplicate side effects.',
-      },
-    ],
-    guaranteesZh: ['优先使用官方 CLI、ACP 与 MCP 公开协议', '禁止不同 Agent 隐式共享全部会话上下文'],
-    guaranteesEn: ['Official CLI, ACP, and MCP integrations only', 'Explicit scoped context handoff between agents'],
-  },
   models: {
     icon: Cpu,
     gradient: 'from-violet-500/20 via-indigo-500/10 to-transparent',

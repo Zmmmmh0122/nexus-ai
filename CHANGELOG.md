@@ -2,6 +2,19 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- 新增 `@nexus-ai/agent-runtime` 智能体运行时管理包：
+  - 自动探测本机 PATH 中的 **Claude Code (`claude`)**、**OpenAI Codex (`codex`)**、**Gemini CLI (`gemini`)** 及自定义 CLI 可执行路径与版本。
+  - 通过标准输入安全传递任务提示词与上游交接产物（杜绝命令行拼接注入风险与 Windows `.cmd` `EINVAL`），支持 `taskkill /T /F` 进程树终止，并诚实声明标准 CLI `can_pause=false`（A10）。
+- 新增 `@nexus-ai/storage` V3 数据库迁移（`agents`、`tasks`、`task_edges`、`runs`、`run_logs`、`artifacts`、`approvals`）：
+  - DAG 无环依赖校验、上游失败自动阻塞下游且独立任务继续执行（A10）、上游成功自动打包 SHA-256 版本化 `Artifact` 显式交接给下游任务。
+  - 操作摘要 SHA-256 审批绑定：修改任务目标或工作目录后旧审批立即自动失效（A07）。
+  - 崩溃恢复核查：服务重启时将上次未收尾运行转入 `reconciling` 等待人工核查，绝不盲目重跑（A08）。
+- 上线桌面端 **Agents（智能体中心）** 完整 3-Tab 交互界面（任务编排 & 三阶段多智能体流水线向导、实时终端日志流 & 产物查看器、智能体注册探测中心），并接入 `Overview` 真实运行数与完成任务数。
+- 新增 `tests/v0_3_agent_management.test.ts`（覆盖 A07、A08、A10 及多智能体真实进程 DAG 产物交接，累计 13/13 测试全部通过）。
+
 ## [0.2.0] - 2026-12-15
 
 ### Added

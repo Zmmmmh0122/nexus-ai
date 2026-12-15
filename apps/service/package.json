@@ -9,6 +9,7 @@
     "start": "tsx src/index.ts"
   },
   "dependencies": {
+    "@nexus-ai/agent-runtime": "0.3.0",
     "@nexus-ai/contracts": "0.1.0",
     "@nexus-ai/platform-windows": "0.1.0",
     "@nexus-ai/providers": "0.2.0",

@@ -24,6 +24,23 @@ contextBridge.exposeInMainWorld('nexus', {
   listQuotas: () => ipcRenderer.invoke('nexus:quotas:list'),
   createQuota: (payload) => ipcRenderer.invoke('nexus:quotas:create', payload),
   listPrices: () => ipcRenderer.invoke('nexus:prices:list'),
+  // V0.3 Agent Management
+  listAgents: () => ipcRenderer.invoke('nexus:agents:list'),
+  discoverAgents: () => ipcRenderer.invoke('nexus:agents:discover'),
+  createAgent: (payload) => ipcRenderer.invoke('nexus:agents:create', payload),
+  deleteAgent: (id) => ipcRenderer.invoke('nexus:agents:delete', id),
+  listTasks: () => ipcRenderer.invoke('nexus:tasks:list'),
+  createTask: (payload) => ipcRenderer.invoke('nexus:tasks:create', payload),
+  createPipeline: (payload) => ipcRenderer.invoke('nexus:tasks:pipeline', payload),
+  updateTask: (id, payload) => ipcRenderer.invoke('nexus:tasks:update', id, payload),
+  startTask: (id) => ipcRenderer.invoke('nexus:tasks:start', id),
+  listApprovals: () => ipcRenderer.invoke('nexus:approvals:list'),
+  decideApproval: (id, decision, autoStart) => ipcRenderer.invoke('nexus:approvals:decide', id, decision, autoStart),
+  listRuns: () => ipcRenderer.invoke('nexus:runs:list'),
+  listRunLogs: (runId, afterOffset) => ipcRenderer.invoke('nexus:runs:logs', runId, afterOffset),
+  cancelRun: (runId) => ipcRenderer.invoke('nexus:runs:cancel', runId),
+  reconcileRun: (runId, resolution) => ipcRenderer.invoke('nexus:runs:reconcile', runId, resolution),
+  listArtifacts: (taskId) => ipcRenderer.invoke('nexus:artifacts:list', taskId),
   onEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('nexus:event', listener);

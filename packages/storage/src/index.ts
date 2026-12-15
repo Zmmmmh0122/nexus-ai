@@ -4,6 +4,12 @@ import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   DEFAULT_DASHBOARD_CARDS,
+  type AgentCapabilities,
+  type AgentDriverType,
+  type AgentRecord,
+  type AgentStatus,
+  type ApprovalRecord,
+  type ArtifactRecord,
   type ChargeRecord,
   type ClientKind,
   type ClientRecord,
@@ -19,7 +25,13 @@ import {
   type PriceVersion,
   type ProviderId,
   type QuotaSnapshotRecord,
+  type RunLogChunk,
+  type RunRecord,
+  type RunStatus,
   type Settings,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
   type TimeRange,
   type TokenSemantics,
   type UpdateSettingsInput,
@@ -27,7 +39,7 @@ import {
   type UsageSummary,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
 interface Migration {
   version: number;
@@ -245,6 +257,110 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_price_lookup ON price_versions (provider, model, effective_from);
     `,
   },
+  {
+    version: 3,
+    name: 'v0_3_agent_management',
+    sql: `
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        driver_type TEXT NOT NULL,
+        executable TEXT NOT NULL,
+        resolved_path TEXT,
+        args_template_json TEXT NOT NULL DEFAULT '[]',
+        version TEXT,
+        working_dir TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'missing_binary',
+        capabilities_json TEXT NOT NULL,
+        require_approval INTEGER NOT NULL DEFAULT 1,
+        last_probed_at TEXT,
+        last_error TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        goal TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        working_dir TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'normal',
+        status TEXT NOT NULL DEFAULT 'draft',
+        require_approval INTEGER NOT NULL DEFAULT 1,
+        blocked_reason TEXT,
+        latest_run_id TEXT,
+        operation_digest TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS task_edges (
+        task_id TEXT NOT NULL,
+        depends_on_task_id TEXT NOT NULL,
+        PRIMARY KEY (task_id, depends_on_task_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        task_revision INTEGER NOT NULL,
+        attempt INTEGER NOT NULL,
+        agent_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        status TEXT NOT NULL,
+        pid INTEGER,
+        operation_digest TEXT NOT NULL,
+        handoff_context TEXT,
+        exit_code INTEGER,
+        error_message TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (task_id, attempt)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_runs_status ON runs (status, created_at);
+
+      CREATE TABLE IF NOT EXISTS run_logs (
+        offset INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL,
+        stream TEXT NOT NULL,
+        content TEXT NOT NULL,
+        occurred_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs (run_id, offset);
+
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        content TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts (task_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        task_revision INTEGER NOT NULL,
+        agent_id TEXT NOT NULL,
+        operation_digest TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        working_dir TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decided_at TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals (task_id, status);
+    `,
+  },
 ];
 
 const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
@@ -263,6 +379,23 @@ const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
 
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function computeOperationDigest(params: {
+  agentId: string;
+  executable: string;
+  argsTemplate: string[];
+  workingDir: string;
+  goal: string;
+}): string {
+  const canonical = JSON.stringify({
+    agent_id: params.agentId,
+    executable: params.executable,
+    args: params.argsTemplate,
+    working_dir: path.normalize(params.workingDir),
+    goal: params.goal.trim(),
+  });
+  return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 24);
 }
 
 export function decimalToMicros(value: string): number {
@@ -1752,6 +1885,879 @@ export class NexusStorage {
       costs_by_currency,
       quotas: this.listLatestQuotas(),
     };
+  }
+
+  // ===== V0.3 Agent Registry, Task DAG, Runs, Logs, Artifacts & Approvals =====
+
+  public upsertAgent(input: {
+    id?: string;
+    name: string;
+    driverType: AgentDriverType;
+    executable: string;
+    resolvedPath: string | null;
+    argsTemplate: string[];
+    version: string | null;
+    workingDir: string;
+    status: AgentStatus;
+    capabilities: AgentCapabilities;
+    requireApproval: boolean;
+    lastProbedAt: string | null;
+    lastError: string | null;
+  }): { agent: AgentRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const id = input.id ?? `agt_${crypto.randomBytes(5).toString('hex')}`;
+      const existing = this.getAgent(id);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE agents
+             SET name = ?, driver_type = ?, executable = ?, resolved_path = ?,
+                 args_template_json = ?, version = ?, working_dir = ?, status = ?,
+                 capabilities_json = ?, require_approval = ?, last_probed_at = ?, last_error = ?
+             WHERE id = ?`,
+          )
+          .run(
+            input.name,
+            input.driverType,
+            input.executable,
+            input.resolvedPath,
+            JSON.stringify(input.argsTemplate),
+            input.version,
+            input.workingDir,
+            input.status,
+            JSON.stringify(input.capabilities),
+            input.requireApproval ? 1 : 0,
+            input.lastProbedAt,
+            input.lastError,
+            id,
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO agents (
+              id, name, driver_type, executable, resolved_path, args_template_json,
+              version, working_dir, status, capabilities_json, require_approval,
+              last_probed_at, last_error, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            input.name,
+            input.driverType,
+            input.executable,
+            input.resolvedPath,
+            JSON.stringify(input.argsTemplate),
+            input.version,
+            input.workingDir,
+            input.status,
+            JSON.stringify(input.capabilities),
+            input.requireApproval ? 1 : 0,
+            input.lastProbedAt,
+            input.lastError,
+            now,
+          );
+      }
+
+      const agent = this.getAgent(id)!;
+      const event = this.appendEvent({
+        type: 'agent.status_changed',
+        subject: { type: 'agent', id },
+        payload: { name: agent.name, status: agent.status, version: agent.version },
+      });
+      return { agent, event };
+    });
+  }
+
+  public getAgent(id: string): AgentRecord | null {
+    const row = this.db.prepare('SELECT * FROM agents WHERE id = ?').get(id) as
+      | {
+          id: string;
+          name: string;
+          driver_type: AgentDriverType;
+          executable: string;
+          resolved_path: string | null;
+          args_template_json: string;
+          version: string | null;
+          working_dir: string;
+          status: AgentStatus;
+          capabilities_json: string;
+          require_approval: number;
+          last_probed_at: string | null;
+          last_error: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      name: row.name,
+      driver_type: row.driver_type,
+      executable: row.executable,
+      resolved_path: row.resolved_path,
+      args_template: JSON.parse(row.args_template_json) as string[],
+      version: row.version,
+      working_dir: row.working_dir,
+      status: row.status,
+      capabilities: JSON.parse(row.capabilities_json) as AgentCapabilities,
+      require_approval: Boolean(row.require_approval),
+      last_probed_at: row.last_probed_at,
+      last_error: row.last_error,
+      created_at: row.created_at,
+    };
+  }
+
+  public listAgents(): AgentRecord[] {
+    const rows = this.db.prepare('SELECT id FROM agents ORDER BY created_at ASC').all() as Array<{ id: string }>;
+    return rows.map((r) => this.getAgent(r.id)!);
+  }
+
+  public deleteAgent(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  private getTaskDependencies(taskId: string): string[] {
+    const rows = this.db
+      .prepare('SELECT depends_on_task_id FROM task_edges WHERE task_id = ?')
+      .all(taskId) as Array<{ depends_on_task_id: string }>;
+    return rows.map((r) => r.depends_on_task_id);
+  }
+
+  private wouldCreateCycle(newTaskId: string, dependsOn: string[]): boolean {
+    const visited = new Set<string>();
+    const stack = [...dependsOn];
+    while (stack.length > 0) {
+      const curr = stack.pop()!;
+      if (curr === newTaskId) return true;
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      const parents = this.getTaskDependencies(curr);
+      stack.push(...parents);
+    }
+    return false;
+  }
+
+  public getTask(id: string): TaskRecord | null {
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as
+      | {
+          id: string;
+          revision: number;
+          title: string;
+          goal: string;
+          agent_id: string;
+          working_dir: string;
+          priority: TaskPriority;
+          status: TaskStatus;
+          require_approval: number;
+          blocked_reason: string | null;
+          latest_run_id: string | null;
+          operation_digest: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      id: row.id,
+      revision: row.revision,
+      title: row.title,
+      goal: row.goal,
+      agent_id: row.agent_id,
+      working_dir: row.working_dir,
+      priority: row.priority,
+      status: row.status,
+      require_approval: Boolean(row.require_approval),
+      depends_on: this.getTaskDependencies(row.id),
+      blocked_reason: row.blocked_reason,
+      latest_run_id: row.latest_run_id,
+      operation_digest: row.operation_digest,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  public listTasks(): TaskRecord[] {
+    const rows = this.db.prepare('SELECT id FROM tasks ORDER BY created_at DESC').all() as Array<{ id: string }>;
+    return rows.map((r) => this.getTask(r.id)!);
+  }
+
+  public createTask(input: {
+    title: string;
+    goal: string;
+    agentId: string;
+    workingDir?: string;
+    priority: TaskPriority;
+    requireApproval?: boolean;
+    dependsOn: string[];
+    autoQueue: boolean;
+  }): { task: TaskRecord; approval?: ApprovalRecord; events: EventEnvelope[] } {
+    return this.inTransaction(() => {
+      const agent = this.getAgent(input.agentId);
+      if (!agent) {
+        const err = new Error('AGENT_NOT_FOUND');
+        (err as Error & { code?: string }).code = 'NOT_FOUND';
+        throw err;
+      }
+
+      const id = `tsk_${crypto.randomBytes(5).toString('hex')}`;
+      for (const depId of input.dependsOn) {
+        if (!this.getTask(depId)) {
+          const err = new Error(`DEPENDENCY_NOT_FOUND:${depId}`);
+          (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+          throw err;
+        }
+      }
+      if (this.wouldCreateCycle(id, input.dependsOn)) {
+        const err = new Error('TASK_DAG_CYCLE_DETECTED');
+        (err as Error & { code?: string }).code = 'VALIDATION_ERROR';
+        throw err;
+      }
+
+      const workingDir = input.workingDir?.trim() || agent.working_dir;
+      const requireApproval = input.requireApproval ?? agent.require_approval;
+      const digest = computeOperationDigest({
+        agentId: agent.id,
+        executable: agent.executable,
+        argsTemplate: agent.args_template,
+        workingDir,
+        goal: input.goal,
+      });
+
+      // Determine initial status based on upstream dependencies & approval policy
+      let status: TaskStatus = input.autoQueue ? 'queued' : 'draft';
+      let blockedReason: string | null = null;
+      if (input.dependsOn.length > 0) {
+        const deps = input.dependsOn.map((d) => this.getTask(d)!);
+        const failedDep = deps.find((d) => d.status === 'failed' || d.status === 'cancelled');
+        if (failedDep) {
+          status = 'blocked';
+          blockedReason = `上游任务「${failedDep.title}」已失败或取消`;
+        } else if (deps.some((d) => d.status !== 'succeeded')) {
+          status = 'blocked';
+          blockedReason = '等待上游依赖任务完成';
+        }
+      }
+
+      if (status === 'queued' && requireApproval) {
+        status = 'awaiting_approval';
+      }
+
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO tasks (
+            id, revision, title, goal, agent_id, working_dir, priority,
+            status, require_approval, blocked_reason, latest_run_id,
+            operation_digest, created_at, updated_at
+          ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.title,
+          input.goal,
+          agent.id,
+          workingDir,
+          input.priority,
+          status,
+          requireApproval ? 1 : 0,
+          blockedReason,
+          digest,
+          now,
+          now,
+        );
+
+      const edgeStmt = this.db.prepare('INSERT INTO task_edges (task_id, depends_on_task_id) VALUES (?, ?)');
+      for (const depId of input.dependsOn) {
+        edgeStmt.run(id, depId);
+      }
+
+      const events: EventEnvelope[] = [];
+      let approval: ApprovalRecord | undefined;
+
+      if (status === 'awaiting_approval') {
+        const createdApp = this.ensurePendingApproval(id, 1, agent, workingDir, input.title, digest);
+        approval = createdApp.approval;
+        events.push(createdApp.event);
+      }
+
+      const task = this.getTask(id)!;
+      events.push(
+        this.appendEvent({
+          type: 'task.changed',
+          subject: { type: 'task', id },
+          payload: { title: task.title, status: task.status, revision: task.revision },
+        }),
+      );
+
+      return { task, ...(approval ? { approval } : {}), events };
+    });
+  }
+
+  private ensurePendingApproval(
+    taskId: string,
+    revision: number,
+    agent: AgentRecord,
+    workingDir: string,
+    title: string,
+    digest: string,
+  ): { approval: ApprovalRecord; event: EventEnvelope } {
+    const id = `apr_${crypto.randomBytes(5).toString('hex')}`;
+    const now = new Date().toISOString();
+    const summary = `${agent.name} (${agent.executable}) 请求在 ${workingDir} 执行任务「${title}」`;
+
+    this.db
+      .prepare(
+        `INSERT INTO approvals (
+          id, task_id, task_revision, agent_id, operation_digest,
+          summary, working_dir, status, decided_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)`,
+      )
+      .run(id, taskId, revision, agent.id, digest, summary, workingDir, now);
+
+    const approval: ApprovalRecord = {
+      id,
+      task_id: taskId,
+      task_revision: revision,
+      agent_id: agent.id,
+      operation_digest: digest,
+      summary,
+      working_dir: workingDir,
+      status: 'pending',
+      decided_at: null,
+      created_at: now,
+    };
+
+    const event = this.appendEvent({
+      type: 'approval.requested',
+      subject: { type: 'approval', id },
+      payload: { task_id: taskId, operation_digest: digest, summary },
+    });
+
+    return { approval, event };
+  }
+
+  /**
+   * A07: Editing a task's goal or working_dir increments revision, recomputes operation_digest,
+   * and IMMEDIATELY invalidates any existing approvals bound to the previous digest!
+   */
+  public updateTask(
+    taskId: string,
+    patch: { title?: string; goal?: string; workingDir?: string; priority?: TaskPriority },
+  ): { task: TaskRecord; invalidatedApprovals: number; events: EventEnvelope[] } {
+    return this.inTransaction(() => {
+      const current = this.getTask(taskId);
+      if (!current) {
+        const err = new Error('TASK_NOT_FOUND');
+        (err as Error & { code?: string }).code = 'NOT_FOUND';
+        throw err;
+      }
+      if (current.status === 'running') {
+        const err = new Error('CANNOT_EDIT_RUNNING_TASK');
+        (err as Error & { code?: string }).code = 'VERSION_CONFLICT';
+        throw err;
+      }
+
+      const agent = this.getAgent(current.agent_id)!;
+      const nextTitle = patch.title?.trim() || current.title;
+      const nextGoal = patch.goal?.trim() || current.goal;
+      const nextWorkingDir = patch.workingDir?.trim() || current.working_dir;
+      const nextPriority = patch.priority ?? current.priority;
+      const nextRevision = current.revision + 1;
+
+      const nextDigest = computeOperationDigest({
+        agentId: agent.id,
+        executable: agent.executable,
+        argsTemplate: agent.args_template,
+        workingDir: nextWorkingDir,
+        goal: nextGoal,
+      });
+
+      let invalidatedApprovals = 0;
+      let nextStatus = current.status;
+      const events: EventEnvelope[] = [];
+
+      if (nextDigest !== current.operation_digest) {
+        const inv = this.db
+          .prepare(
+            `UPDATE approvals
+             SET status = 'invalidated', decided_at = ?
+             WHERE task_id = ? AND status IN ('pending', 'approved')`,
+          )
+          .run(new Date().toISOString(), taskId);
+        invalidatedApprovals = Number(inv.changes);
+
+        if (current.require_approval && (current.status === 'queued' || current.status === 'awaiting_approval')) {
+          nextStatus = 'awaiting_approval';
+          const created = this.ensurePendingApproval(taskId, nextRevision, agent, nextWorkingDir, nextTitle, nextDigest);
+          events.push(created.event);
+        }
+      }
+
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `UPDATE tasks
+           SET revision = ?, title = ?, goal = ?, working_dir = ?, priority = ?,
+               status = ?, operation_digest = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(nextRevision, nextTitle, nextGoal, nextWorkingDir, nextPriority, nextStatus, nextDigest, now, taskId);
+
+      const task = this.getTask(taskId)!;
+      events.push(
+        this.appendEvent({
+          type: 'task.changed',
+          subject: { type: 'task', id: taskId },
+          payload: { revision: task.revision, status: task.status, invalidated_approvals: invalidatedApprovals },
+        }),
+      );
+
+      return { task, invalidatedApprovals, events };
+    });
+  }
+
+  public listApprovals(): ApprovalRecord[] {
+    return this.db.prepare('SELECT * FROM approvals ORDER BY created_at DESC LIMIT 50').all() as ApprovalRecord[];
+  }
+
+  public decideApproval(
+    approvalId: string,
+    decision: 'approve' | 'reject',
+    actorClientId: string,
+    requestId: string,
+  ): { approval: ApprovalRecord; task: TaskRecord; events: EventEnvelope[] } | null {
+    return this.inTransaction(() => {
+      const row = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as ApprovalRecord | undefined;
+      if (!row || row.status !== 'pending') return null;
+
+      const task = this.getTask(row.task_id);
+      if (!task) return null;
+
+      // A07 check: ensure task digest hasn't changed!
+      if (task.operation_digest !== row.operation_digest) {
+        this.db
+          .prepare(`UPDATE approvals SET status = 'invalidated', decided_at = ? WHERE id = ?`)
+          .run(new Date().toISOString(), approvalId);
+        return null;
+      }
+
+      const now = new Date().toISOString();
+      const nextApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
+      this.db
+        .prepare(`UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?`)
+        .run(nextApprovalStatus, now, approvalId);
+
+      const nextTaskStatus: TaskStatus = decision === 'approve' ? 'queued' : 'cancelled';
+      this.db.prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`).run(nextTaskStatus, now, task.id);
+
+      const events: EventEnvelope[] = [];
+      events.push(
+        this.appendEvent({
+          type: 'approval.resolved',
+          subject: { type: 'approval', id: approvalId },
+          correlation_id: requestId,
+          payload: { task_id: task.id, decision: nextApprovalStatus },
+        }),
+      );
+
+      if (decision === 'reject') {
+        events.push(...this.propagateTaskTerminalState(task.id, 'cancelled'));
+      }
+
+      this.recordAudit({
+        actorClientId,
+        action: `approval.${decision}`,
+        targetType: 'task',
+        targetId: task.id,
+        decision: decision === 'approve' ? 'allow' : 'deny',
+        requestId,
+        details: { approval_id: approvalId, operation_digest: row.operation_digest },
+      });
+
+      const updatedApproval = this.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as ApprovalRecord;
+      return { approval: updatedApproval, task: this.getTask(task.id)!, events };
+    });
+  }
+
+  public hasValidApproval(taskId: string, operationDigest: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT id FROM approvals
+         WHERE task_id = ? AND operation_digest = ? AND status = 'approved'
+         LIMIT 1`,
+      )
+      .get(taskId, operationDigest);
+    return Boolean(row);
+  }
+
+  public buildHandoffContext(taskId: string): string | null {
+    const depIds = this.getTaskDependencies(taskId);
+    if (depIds.length === 0) return null;
+
+    const sections: string[] = [];
+    for (const depId of depIds) {
+      const depTask = this.getTask(depId);
+      const arts = this.db
+        .prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at DESC LIMIT 1')
+        .all(depId) as ArtifactRecord[];
+      if (depTask && arts.length > 0) {
+        const art = arts[0]!;
+        sections.push(
+          `### Upstream Task: ${depTask.title} (${depTask.id}, sha256:${art.sha256.slice(0, 12)})\n${art.content.slice(0, 4000)}`,
+        );
+      }
+    }
+    return sections.length > 0 ? sections.join('\n\n---\n\n') : null;
+  }
+
+  public createRunForTask(taskId: string): { run: RunRecord; events: EventEnvelope[] } {
+    return this.inTransaction(() => {
+      const task = this.getTask(taskId);
+      if (!task) throw new Error('TASK_NOT_FOUND');
+
+      // Check dependencies
+      for (const depId of task.depends_on) {
+        const dep = this.getTask(depId);
+        if (!dep || dep.status !== 'succeeded') {
+          const err = new Error('UPSTREAM_DEPENDENCY_NOT_SUCCEEDED');
+          (err as Error & { code?: string }).code = 'VERSION_CONFLICT';
+          throw err;
+        }
+      }
+
+      // Check A07 approval boundary
+      if (task.require_approval && !this.hasValidApproval(task.id, task.operation_digest)) {
+        const agent = this.getAgent(task.agent_id)!;
+        const pendingExists = this.db
+          .prepare(`SELECT id FROM approvals WHERE task_id = ? AND operation_digest = ? AND status = 'pending'`)
+          .get(task.id, task.operation_digest);
+        const events: EventEnvelope[] = [];
+        if (!pendingExists) {
+          const created = this.ensurePendingApproval(
+            task.id,
+            task.revision,
+            agent,
+            task.working_dir,
+            task.title,
+            task.operation_digest,
+          );
+          events.push(created.event);
+        }
+        this.db
+          .prepare(`UPDATE tasks SET status = 'awaiting_approval', updated_at = ? WHERE id = ?`)
+          .run(new Date().toISOString(), task.id);
+        const err = new Error('APPROVAL_REQUIRED_FOR_CURRENT_DIGEST');
+        (err as Error & { code?: string; events?: EventEnvelope[] }).code = 'FORBIDDEN';
+        (err as Error & { events?: EventEnvelope[] }).events = events;
+        throw err;
+      }
+
+      const agent = this.getAgent(task.agent_id);
+      if (!agent) throw new Error('AGENT_NOT_FOUND');
+
+      const attemptRow = this.db
+        .prepare('SELECT MAX(attempt) as a FROM runs WHERE task_id = ?')
+        .get(task.id) as { a: number | null };
+      const attempt = (attemptRow?.a ?? 0) + 1;
+      const runId = `run_${crypto.randomBytes(6).toString('hex')}`;
+      const now = new Date().toISOString();
+      const handoff = this.buildHandoffContext(task.id);
+
+      this.db
+        .prepare(
+          `INSERT INTO runs (
+            id, task_id, task_revision, attempt, agent_id, agent_name,
+            status, pid, operation_digest, handoff_context, exit_code,
+            error_message, started_at, finished_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'starting', NULL, ?, ?, NULL, NULL, ?, NULL, ?)`,
+        )
+        .run(runId, task.id, task.revision, attempt, agent.id, agent.name, task.operation_digest, handoff, now, now);
+
+      this.db
+        .prepare(`UPDATE tasks SET status = 'running', latest_run_id = ?, updated_at = ? WHERE id = ?`)
+        .run(runId, now, task.id);
+
+      const run = this.getRun(runId)!;
+      const events = [
+        this.appendEvent({
+          type: 'run.started',
+          subject: { type: 'run', id: runId },
+          payload: { task_id: task.id, agent_id: agent.id, attempt },
+        }),
+      ];
+      return { run, events };
+    });
+  }
+
+  public getRun(runId: string): RunRecord | null {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as RunRecord | undefined;
+    return row ?? null;
+  }
+
+  public listRuns(limit = 50): RunRecord[] {
+    return this.db.prepare('SELECT * FROM runs ORDER BY created_at DESC LIMIT ?').all(limit) as RunRecord[];
+  }
+
+  public markRunRunning(runId: string, pid: number | null): void {
+    this.db.prepare(`UPDATE runs SET status = 'running', pid = ? WHERE id = ?`).run(pid, runId);
+  }
+
+  public appendRunLog(runId: string, stream: 'stdout' | 'stderr' | 'system', content: string): RunLogChunk {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare('INSERT INTO run_logs (run_id, stream, content, occurred_at) VALUES (?, ?, ?, ?)')
+      .run(runId, stream, content, now);
+    return {
+      offset: Number(res.lastInsertRowid),
+      run_id: runId,
+      stream,
+      content,
+      occurred_at: now,
+    };
+  }
+
+  public listRunLogs(runId: string, afterOffset = 0, limit = 300): RunLogChunk[] {
+    return this.db
+      .prepare(
+        `SELECT offset, run_id, stream, content, occurred_at
+         FROM run_logs
+         WHERE run_id = ? AND offset > ?
+         ORDER BY offset ASC
+         LIMIT ?`,
+      )
+      .all(runId, afterOffset, limit) as RunLogChunk[];
+  }
+
+  public saveArtifact(input: {
+    taskId: string;
+    runId: string;
+    name: string;
+    mediaType: string;
+    content: string;
+  }): ArtifactRecord {
+    const id = `art_${crypto.randomBytes(6).toString('hex')}`;
+    const sha256 = crypto.createHash('sha256').update(input.content, 'utf8').digest('hex');
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO artifacts (id, task_id, run_id, name, media_type, content, sha256, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.taskId, input.runId, input.name, input.mediaType, input.content, sha256, now);
+    return {
+      id,
+      task_id: input.taskId,
+      run_id: input.runId,
+      name: input.name,
+      media_type: input.mediaType,
+      content: input.content,
+      sha256,
+      created_at: now,
+    };
+  }
+
+  public listArtifacts(taskId?: string): ArtifactRecord[] {
+    if (taskId) {
+      return this.db
+        .prepare('SELECT * FROM artifacts WHERE task_id = ? ORDER BY created_at DESC')
+        .all(taskId) as ArtifactRecord[];
+    }
+    return this.db.prepare('SELECT * FROM artifacts ORDER BY created_at DESC LIMIT 50').all() as ArtifactRecord[];
+  }
+
+  public completeRun(
+    runId: string,
+    outcome: { status: 'succeeded' | 'failed' | 'cancelled'; exitCode: number | null; errorMessage?: string | null; outputText?: string },
+  ): { run: RunRecord; unlockedTaskIds: string[]; events: EventEnvelope[] } {
+    return this.inTransaction(() => {
+      const current = this.getRun(runId);
+      if (!current) throw new Error('RUN_NOT_FOUND');
+
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `UPDATE runs
+           SET status = ?, exit_code = ?, error_message = ?, finished_at = ?
+           WHERE id = ?`,
+        )
+        .run(outcome.status, outcome.exitCode, outcome.errorMessage ?? null, now, runId);
+
+      this.db
+        .prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`)
+        .run(outcome.status, now, current.task_id);
+
+      if (outcome.status === 'succeeded' && outcome.outputText !== undefined) {
+        this.saveArtifact({
+          taskId: current.task_id,
+          runId,
+          name: 'output.md',
+          mediaType: 'text/markdown',
+          content: outcome.outputText,
+        });
+      }
+
+      const events: EventEnvelope[] = [
+        this.appendEvent({
+          type: 'run.finished',
+          subject: { type: 'run', id: runId },
+          payload: { task_id: current.task_id, status: outcome.status, exit_code: outcome.exitCode },
+        }),
+      ];
+
+      const unlockedTaskIds: string[] = [];
+      if (outcome.status === 'failed' || outcome.status === 'cancelled') {
+        events.push(...this.propagateTaskTerminalState(current.task_id, outcome.status));
+      } else if (outcome.status === 'succeeded') {
+        const unlocked = this.unlockDownstreamTasks(current.task_id);
+        unlockedTaskIds.push(...unlocked.unlockedQueueableIds);
+        events.push(...unlocked.events);
+      }
+
+      return { run: this.getRun(runId)!, unlockedTaskIds, events };
+    });
+  }
+
+  private propagateTaskTerminalState(failedTaskId: string, reasonStatus: 'failed' | 'cancelled'): EventEnvelope[] {
+    const failedTask = this.getTask(failedTaskId);
+    const events: EventEnvelope[] = [];
+    const queue = [failedTaskId];
+    const seen = new Set<string>();
+
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      const children = this.db
+        .prepare('SELECT task_id FROM task_edges WHERE depends_on_task_id = ?')
+        .all(curr) as Array<{ task_id: string }>;
+
+      for (const ch of children) {
+        if (seen.has(ch.task_id)) continue;
+        seen.add(ch.task_id);
+        const childTask = this.getTask(ch.task_id);
+        if (!childTask || childTask.status === 'succeeded' || childTask.status === 'cancelled') continue;
+
+        const reason = `上游依赖任务「${failedTask?.title ?? failedTaskId}」${reasonStatus === 'failed' ? '执行失败' : '已取消'}`;
+        this.db
+          .prepare(`UPDATE tasks SET status = 'blocked', blocked_reason = ?, updated_at = ? WHERE id = ?`)
+          .run(reason, new Date().toISOString(), ch.task_id);
+
+        events.push(
+          this.appendEvent({
+            type: 'task.changed',
+            subject: { type: 'task', id: ch.task_id },
+            payload: { status: 'blocked', blocked_reason: reason },
+          }),
+        );
+        queue.push(ch.task_id);
+      }
+    }
+    return events;
+  }
+
+  private unlockDownstreamTasks(succeededTaskId: string): { unlockedQueueableIds: string[]; events: EventEnvelope[] } {
+    const children = this.db
+      .prepare('SELECT task_id FROM task_edges WHERE depends_on_task_id = ?')
+      .all(succeededTaskId) as Array<{ task_id: string }>;
+
+    const unlockedQueueableIds: string[] = [];
+    const events: EventEnvelope[] = [];
+
+    for (const ch of children) {
+      const childTask = this.getTask(ch.task_id);
+      if (!childTask || childTask.status !== 'blocked') continue;
+
+      const deps = childTask.depends_on.map((id) => this.getTask(id)!);
+      if (deps.every((d) => d.status === 'succeeded')) {
+        const now = new Date().toISOString();
+        if (childTask.require_approval && !this.hasValidApproval(childTask.id, childTask.operation_digest)) {
+          const agent = this.getAgent(childTask.agent_id)!;
+          this.db
+            .prepare(`UPDATE tasks SET status = 'awaiting_approval', blocked_reason = NULL, updated_at = ? WHERE id = ?`)
+            .run(now, childTask.id);
+          const created = this.ensurePendingApproval(
+            childTask.id,
+            childTask.revision,
+            agent,
+            childTask.working_dir,
+            childTask.title,
+            childTask.operation_digest,
+          );
+          events.push(created.event);
+        } else {
+          this.db
+            .prepare(`UPDATE tasks SET status = 'queued', blocked_reason = NULL, updated_at = ? WHERE id = ?`)
+            .run(now, childTask.id);
+          unlockedQueueableIds.push(childTask.id);
+        }
+
+        events.push(
+          this.appendEvent({
+            type: 'task.changed',
+            subject: { type: 'task', id: childTask.id },
+            payload: { status: this.getTask(childTask.id)?.status },
+          }),
+        );
+      }
+    }
+
+    return { unlockedQueueableIds, events };
+  }
+
+  /**
+   * A08: On startup after an unexpected crash, any runs that were in-flight are moved to 'reconciling'
+   * instead of being blindly re-executed.
+   */
+  public reconcileInFlightRunsOnStartup(): number {
+    return this.inTransaction(() => {
+      const inFlight = this.db
+        .prepare(`SELECT id, task_id FROM runs WHERE status IN ('starting', 'running', 'cancelling')`)
+        .all() as Array<{ id: string; task_id: string }>;
+
+      const now = new Date().toISOString();
+      for (const r of inFlight) {
+        this.db
+          .prepare(
+            `UPDATE runs
+             SET status = 'reconciling', error_message = '服务重启前未收到终态回执，已进入人工核查状态，避免重复执行'
+             WHERE id = ?`,
+          )
+          .run(r.id);
+        this.db
+          .prepare(`UPDATE tasks SET status = 'reconciling', updated_at = ? WHERE id = ?`)
+          .run(now, r.task_id);
+      }
+      return inFlight.length;
+    });
+  }
+
+  public resolveReconcilingRun(
+    runId: string,
+    resolution: 'failed' | 'cancelled',
+  ): { run: RunRecord; events: EventEnvelope[] } | null {
+    const run = this.getRun(runId);
+    if (!run || run.status !== 'reconciling') return null;
+    const done = this.completeRun(runId, {
+      status: resolution,
+      exitCode: null,
+      errorMessage: `人工核查确认为 ${resolution}`,
+    });
+    return { run: done.run, events: done.events };
+  }
+
+  public countActiveRuns(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) as c FROM runs WHERE status IN ('starting', 'running', 'cancelling')`)
+      .get() as { c: number };
+    return row.c;
+  }
+
+  public countTasksCompletedToday(): number {
+    const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    const row = this.db
+      .prepare(`SELECT COUNT(*) as c FROM tasks WHERE status = 'succeeded' AND updated_at >= ?`)
+      .get(since) as { c: number };
+    return row.c;
   }
 
   public checkIdempotency(

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const PROTOCOL_VERSION = 1 as const;
-export const APP_VERSION = '0.2.0' as const;
+export const APP_VERSION = '0.3.0' as const;
 
 export const ImplementationStatusSchema = z.enum([
   'implemented',
@@ -79,6 +79,11 @@ export const EventTypeSchema = z.enum([
   'quota.changed',
   'agent.status_changed',
   'task.changed',
+  'run.started',
+  'run.log_appended',
+  'run.finished',
+  'approval.requested',
+  'approval.resolved',
   'notification.created',
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
@@ -527,6 +532,195 @@ export const OverviewSnapshotSchema = z.object({
 });
 export type OverviewSnapshot = z.infer<typeof OverviewSnapshotSchema>;
 
+// ===== V0.3 Agent Management Contracts =====
+
+export const AgentDriverTypeSchema = z.enum([
+  'claude-code',
+  'codex',
+  'gemini-cli',
+  'custom-cli',
+]);
+export type AgentDriverType = z.infer<typeof AgentDriverTypeSchema>;
+
+export const AgentStatusSchema = z.enum(['ready', 'missing_binary', 'running', 'error']);
+export type AgentStatus = z.infer<typeof AgentStatusSchema>;
+
+export const AgentCapabilitiesSchema = z.object({
+  can_execute: z.boolean(),
+  can_cancel: z.boolean(),
+  can_pause: z.boolean(),
+  supports_stdin_prompt: z.boolean(),
+});
+export type AgentCapabilities = z.infer<typeof AgentCapabilitiesSchema>;
+
+export const AgentRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  driver_type: AgentDriverTypeSchema,
+  executable: z.string(),
+  resolved_path: z.string().nullable(),
+  args_template: z.array(z.string()),
+  version: z.string().nullable(),
+  working_dir: z.string(),
+  status: AgentStatusSchema,
+  capabilities: AgentCapabilitiesSchema,
+  require_approval: z.boolean(),
+  last_probed_at: z.string().nullable(),
+  last_error: z.string().nullable(),
+  created_at: z.string(),
+});
+export type AgentRecord = z.infer<typeof AgentRecordSchema>;
+
+export const CreateAgentInputSchema = z.object({
+  name: z.string().min(1).max(80),
+  driver_type: AgentDriverTypeSchema,
+  executable: z.string().min(1).max(400),
+  args_template: z.array(z.string()).default([]),
+  working_dir: z.string().min(1).max(400),
+  require_approval: z.boolean().default(true),
+});
+export type CreateAgentInput = z.infer<typeof CreateAgentInputSchema>;
+
+export const TaskPrioritySchema = z.enum(['low', 'normal', 'high', 'critical']);
+export type TaskPriority = z.infer<typeof TaskPrioritySchema>;
+
+export const TaskStatusSchema = z.enum([
+  'draft',
+  'queued',
+  'blocked',
+  'awaiting_approval',
+  'running',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'reconciling',
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const TaskRecordSchema = z.object({
+  id: z.string(),
+  revision: z.number().int().positive(),
+  title: z.string(),
+  goal: z.string(),
+  agent_id: z.string(),
+  working_dir: z.string(),
+  priority: TaskPrioritySchema,
+  status: TaskStatusSchema,
+  require_approval: z.boolean(),
+  depends_on: z.array(z.string()),
+  blocked_reason: z.string().nullable(),
+  latest_run_id: z.string().nullable(),
+  operation_digest: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type TaskRecord = z.infer<typeof TaskRecordSchema>;
+
+export const CreateTaskInputSchema = z.object({
+  title: z.string().min(1).max(140),
+  goal: z.string().min(1).max(8000),
+  agent_id: z.string().min(1),
+  working_dir: z.string().max(400).optional(),
+  priority: TaskPrioritySchema.default('normal'),
+  require_approval: z.boolean().optional(),
+  depends_on: z.array(z.string()).default([]),
+  auto_queue: z.boolean().default(true),
+});
+export type CreateTaskInput = z.infer<typeof CreateTaskInputSchema>;
+
+export const UpdateTaskInputSchema = z.object({
+  title: z.string().min(1).max(140).optional(),
+  goal: z.string().min(1).max(8000).optional(),
+  working_dir: z.string().min(1).max(400).optional(),
+  priority: TaskPrioritySchema.optional(),
+});
+export type UpdateTaskInput = z.infer<typeof UpdateTaskInputSchema>;
+
+export const CreatePipelineInputSchema = z.object({
+  project_goal: z.string().min(1).max(4000),
+  working_dir: z.string().max(400).optional(),
+  stages: z
+    .array(
+      z.object({
+        title: z.string().min(1).max(120),
+        role_prompt: z.string().min(1).max(4000),
+        agent_id: z.string().min(1),
+        require_approval: z.boolean().default(true),
+      }),
+    )
+    .min(2)
+    .max(6),
+});
+export type CreatePipelineInput = z.infer<typeof CreatePipelineInputSchema>;
+
+export const RunStatusSchema = z.enum([
+  'queued',
+  'awaiting_approval',
+  'starting',
+  'running',
+  'paused',
+  'cancelling',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'reconciling',
+]);
+export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const RunRecordSchema = z.object({
+  id: z.string(),
+  task_id: z.string(),
+  task_revision: z.number().int().positive(),
+  attempt: z.number().int().positive(),
+  agent_id: z.string(),
+  agent_name: z.string(),
+  status: RunStatusSchema,
+  pid: z.number().int().nullable(),
+  operation_digest: z.string(),
+  handoff_context: z.string().nullable(),
+  exit_code: z.number().int().nullable(),
+  error_message: z.string().nullable(),
+  started_at: z.string().nullable(),
+  finished_at: z.string().nullable(),
+  created_at: z.string(),
+});
+export type RunRecord = z.infer<typeof RunRecordSchema>;
+
+export const RunLogChunkSchema = z.object({
+  offset: z.number().int().positive(),
+  run_id: z.string(),
+  stream: z.enum(['stdout', 'stderr', 'system']),
+  content: z.string(),
+  occurred_at: z.string(),
+});
+export type RunLogChunk = z.infer<typeof RunLogChunkSchema>;
+
+export const ArtifactRecordSchema = z.object({
+  id: z.string(),
+  task_id: z.string(),
+  run_id: z.string(),
+  name: z.string(),
+  media_type: z.string(),
+  content: z.string(),
+  sha256: z.string(),
+  created_at: z.string(),
+});
+export type ArtifactRecord = z.infer<typeof ArtifactRecordSchema>;
+
+export const ApprovalRecordSchema = z.object({
+  id: z.string(),
+  task_id: z.string(),
+  task_revision: z.number().int().positive(),
+  agent_id: z.string(),
+  operation_digest: z.string(),
+  summary: z.string(),
+  working_dir: z.string(),
+  status: z.enum(['pending', 'approved', 'rejected', 'invalidated']),
+  decided_at: z.string().nullable(),
+  created_at: z.string(),
+});
+export type ApprovalRecord = z.infer<typeof ApprovalRecordSchema>;
+
 export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'kpi_summary', visible: true, order: 0 },
   { id: 'platform_status', visible: true, order: 1 },
@@ -550,9 +744,9 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
   },
   {
     id: 'agents',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.3',
-    note: 'Claude Code、Codex、Gemini CLI 运行时管理与多 Agent 协作计划在 V0.3 交付。',
+    note: '本机 CLI 智能体探测与注册、DAG 任务协作、操作摘要审批边界、实时日志监控与崩溃核查已实现。',
   },
   {
     id: 'models',

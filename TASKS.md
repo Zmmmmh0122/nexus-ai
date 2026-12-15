@@ -22,8 +22,11 @@
 
 ## V0.3 — Agent Management
 
-- [ ] `[尚未实现]` Agent Registry & Runtime Manager
-- [ ] `[尚未实现]` Claude Code / OpenAI Codex / Gemini CLI 驱动与多 Agent 任务协作
+- [x] `[已实现]` Agent Registry & `@nexus-ai/agent-runtime`（本机 Claude Code / OpenAI Codex / Gemini CLI 及自定义 CLI 自动探测、安全标准输入传参与进程树终止）
+- [x] `[已实现]` SQLite V3 迁移（`agents`、`tasks`、`task_edges`、`runs`、`run_logs`、`artifacts`、`approvals`）与 DAG 循环校验、显式版本化产物交接协议
+- [x] `[已实现]` 操作摘要 SHA-256 审批失效边界（A07）、崩溃重启 `reconciling` 核查（A08）、依赖失败隔离与诚实禁用非安全暂停（A10）
+- [x] `[已实现]` 桌面端 `Agents` 完整交互中心（任务编排与三阶段协作流水线、实时终端流与交接产物监控、智能体注册中心）及 `Overview` 真实活跃数联动
+- [x] `[已实现]` V0.3 自动化验收测试（13/13 全部通过）
 
 ## V0.4 — Intelligence Center
 

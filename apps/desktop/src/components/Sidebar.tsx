@@ -71,7 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeModule, onSelect, locale
                 const Icon = ICONS[id];
                 const meta = MODULE_META[id];
                 const isActive = activeModule === id;
-                const isReady = id === 'overview' || id === 'usage' || id === 'settings';
+                const isReady = id === 'overview' || id === 'usage' || id === 'agents' || id === 'settings';
 
                 return (
                   <button

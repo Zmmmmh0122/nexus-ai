@@ -4,14 +4,18 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   APP_VERSION,
+  CreateAgentInputSchema,
   CreateChargeInputSchema,
   CreateConnectionInputSchema,
   CreatePairingInputSchema,
+  CreatePipelineInputSchema,
   CreateQuotaSnapshotInputSchema,
+  CreateTaskInputSchema,
   MODULE_STATUS_MATRIX,
   PROTOCOL_VERSION,
   PairingDecisionInputSchema,
   UpdateSettingsInputSchema,
+  UpdateTaskInputSchema,
   UsageFactInputSchema,
   type ApiError,
   type ClientRecord,
@@ -21,6 +25,7 @@ import {
   type ServiceHealth,
   type TimeRange,
 } from '@nexus-ai/contracts';
+import { AgentRuntimeManager, probeAgentExecutable } from '@nexus-ai/agent-runtime';
 import {
   WindowsCredentialVault,
   removeDiscovery,
@@ -50,6 +55,10 @@ const DESKTOP_SCOPES = [
   'usage.read',
   'usage.write',
   'connections.manage',
+  'agents.read',
+  'agents.manage',
+  'tasks.read',
+  'tasks.manage',
   'settings.read',
   'settings.write',
   'clients.manage',
@@ -81,6 +90,7 @@ export class NexusService {
   public readonly vault: WindowsCredentialVault;
   public readonly logger: NexusLogger;
   public readonly eventBus: LocalEventBus;
+  public readonly runtime: AgentRuntimeManager;
   public readonly desktopToken: string;
 
   private readonly host: string;
@@ -101,9 +111,16 @@ export class NexusService {
     this.vault = new WindowsCredentialVault(this.paths.vault);
     this.logger = new NexusLogger(this.paths.logs);
     this.eventBus = new LocalEventBus();
+    this.runtime = new AgentRuntimeManager(this.storage, (ev) => this.eventBus.publish(ev));
 
     const settings = this.storage.getSettings();
     this.logger.setRedactEnabled(settings.privacy_redact_logs);
+
+    // A08: Move any crashed in-flight runs to 'reconciling' without blind re-execution
+    const reconciled = this.storage.reconcileInFlightRunsOnStartup();
+    if (reconciled > 0) {
+      this.logger.warn('runtime', `Reconciled ${reconciled} in-flight run(s) from previous session`);
+    }
 
     this.desktopToken = this.ensureDesktopBootstrapClient(options.desktopBootstrapToken);
   }
@@ -205,6 +222,8 @@ export class NexusService {
   }
 
   public async stop(): Promise<void> {
+    await this.runtime.shutdownAll();
+
     if (this.unsubscribeBus) {
       this.unsubscribeBus();
       this.unsubscribeBus = null;
@@ -492,21 +511,19 @@ export class NexusService {
               as_of: null,
             },
         active_agents: {
-          value: 0,
+          value: this.storage.countActiveRuns(),
           unit: 'agents',
           measurement: 'reported',
           coverage: 'complete',
-          source_label: '本地运行时',
-          reason: 'Agent 运行时管理将于 V0.3 接入。',
+          source_label: '本地 Agent 运行时',
           as_of: now,
         },
         completed_tasks_today: {
-          value: 0,
+          value: this.storage.countTasksCompletedToday(),
           unit: 'tasks',
           measurement: 'reported',
           coverage: 'complete',
           source_label: '本地任务调度器',
-          reason: '任务协作引擎将于 V0.3 接入。',
           as_of: now,
         },
       },
@@ -910,6 +927,343 @@ export class NexusService {
           return;
         }
         this.sendJson(res, 200, { items: this.storage.listPrices() }, requestId);
+        return;
+      }
+
+      // ===== V0.3 Agent Management Endpoints =====
+
+      if (method === 'GET' && pathname === '/v1/agents') {
+        if (!this.requireScope(client, 'agents.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing agents.read scope', requestId);
+          return;
+        }
+        let items = this.storage.listAgents();
+        if (items.length === 0) {
+          items = this.runtime.discoverBuiltinAgents();
+        }
+        this.sendJson(res, 200, { items }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/agents/discover') {
+        if (!this.requireScope(client, 'agents.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing agents.manage scope', requestId);
+          return;
+        }
+        this.runtime.discoverBuiltinAgents();
+        // Also re-probe any custom registered agents
+        const now = new Date().toISOString();
+        for (const ag of this.storage.listAgents()) {
+          if (ag.driver_type === 'custom-cli') {
+            const p = probeAgentExecutable(ag.executable);
+            const { event } = this.storage.upsertAgent({
+              id: ag.id,
+              name: ag.name,
+              driverType: ag.driver_type,
+              executable: ag.executable,
+              resolvedPath: p.resolvedPath,
+              argsTemplate: ag.args_template,
+              version: p.version,
+              workingDir: ag.working_dir,
+              status: p.status,
+              capabilities: p.capabilities,
+              requireApproval: ag.require_approval,
+              lastProbedAt: now,
+              lastError: p.error,
+            });
+            this.eventBus.publish(event);
+          }
+        }
+        this.sendJson(res, 200, { items: this.storage.listAgents() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/agents') {
+        if (!this.requireScope(client, 'agents.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing agents.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateAgentInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid agent payload', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const d = parsed.data;
+        const probe = probeAgentExecutable(d.executable);
+        const { agent, event } = this.storage.upsertAgent({
+          name: d.name,
+          driverType: d.driver_type,
+          executable: d.executable,
+          resolvedPath: probe.resolvedPath,
+          argsTemplate: d.args_template,
+          version: probe.version,
+          workingDir: d.working_dir,
+          status: probe.status,
+          capabilities: probe.capabilities,
+          requireApproval: d.require_approval,
+          lastProbedAt: new Date().toISOString(),
+          lastError: probe.error,
+        });
+        this.eventBus.publish(event);
+        this.logger.info('agents', `Registered agent ${agent.name} (${agent.status})`, { request_id: requestId });
+        this.sendJson(res, 201, agent, requestId);
+        return;
+      }
+
+      const deleteAgentMatch = pathname.match(/^\/v1\/agents\/([^/]+)$/);
+      if (method === 'DELETE' && deleteAgentMatch) {
+        if (!this.requireScope(client, 'agents.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing agents.manage scope', requestId);
+          return;
+        }
+        const ok = this.storage.deleteAgent(deleteAgentMatch[1]!);
+        if (!ok) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Agent not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { deleted: true }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/tasks') {
+        if (!this.requireScope(client, 'tasks.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listTasks() }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/tasks') {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreateTaskInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid task input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        try {
+          const d = parsed.data;
+          const result = this.storage.createTask({
+            title: d.title,
+            goal: d.goal,
+            agentId: d.agent_id,
+            workingDir: d.working_dir,
+            priority: d.priority,
+            requireApproval: d.require_approval,
+            dependsOn: d.depends_on,
+            autoQueue: d.auto_queue,
+          });
+          for (const ev of result.events) this.eventBus.publish(ev);
+          this.sendJson(res, 201, result, requestId);
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          const status = code === 'NOT_FOUND' ? 404 : 422;
+          this.sendError(res, status, code, err instanceof Error ? err.message : 'Task creation failed', requestId);
+        }
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/tasks/pipeline') {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreatePipelineInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid pipeline input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const createdTasks = [];
+        let prevTaskId: string | null = null;
+        for (let i = 0; i < parsed.data.stages.length; i++) {
+          const stage = parsed.data.stages[i]!;
+          const goal = `项目总目标：${parsed.data.project_goal}\n\n当前阶段职责（Stage ${i + 1} - ${stage.title}）：\n${stage.role_prompt}`;
+          const resStage = this.storage.createTask({
+            title: `[阶段 ${i + 1}] ${stage.title}`,
+            goal,
+            agentId: stage.agent_id,
+            workingDir: parsed.data.working_dir,
+            priority: 'high',
+            requireApproval: stage.require_approval,
+            dependsOn: prevTaskId ? [prevTaskId] : [],
+            autoQueue: true,
+          });
+          for (const ev of resStage.events) this.eventBus.publish(ev);
+          createdTasks.push(resStage.task);
+          prevTaskId = resStage.task.id;
+        }
+        this.sendJson(res, 201, { tasks: createdTasks }, requestId);
+        return;
+      }
+
+      const patchTaskMatch = pathname.match(/^\/v1\/tasks\/([^/]+)$/);
+      if (method === 'PATCH' && patchTaskMatch) {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = UpdateTaskInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid task update', requestId);
+          return;
+        }
+        try {
+          const result = this.storage.updateTask(patchTaskMatch[1]!, {
+            title: parsed.data.title,
+            goal: parsed.data.goal,
+            workingDir: parsed.data.working_dir,
+            priority: parsed.data.priority,
+          });
+          for (const ev of result.events) this.eventBus.publish(ev);
+          this.sendJson(res, 200, result, requestId);
+        } catch (err) {
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          this.sendError(res, code === 'NOT_FOUND' ? 404 : 409, code, err instanceof Error ? err.message : 'Update failed', requestId);
+        }
+        return;
+      }
+
+      const startTaskMatch = pathname.match(/^\/v1\/tasks\/([^/]+)\/start$/);
+      if (method === 'POST' && startTaskMatch) {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        try {
+          const run = this.runtime.startTaskExecution(startTaskMatch[1]!);
+          this.sendJson(res, 202, { run }, requestId);
+        } catch (err) {
+          const extraEvents = (err as Error & { events?: EventEnvelope[] }).events ?? [];
+          for (const ev of extraEvents) this.eventBus.publish(ev);
+          const code = ((err as Error & { code?: ErrorCode }).code ?? 'VALIDATION_ERROR') as ErrorCode;
+          const status = code === 'FORBIDDEN' ? 403 : code === 'NOT_FOUND' ? 404 : code === 'VERSION_CONFLICT' ? 409 : 422;
+          this.sendError(res, status, code, err instanceof Error ? err.message : 'Cannot start task', requestId);
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/approvals') {
+        if (!this.requireScope(client, 'tasks.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listApprovals() }, requestId);
+        return;
+      }
+
+      const approvalDecisionMatch = pathname.match(/^\/v1\/approvals\/([^/]+)\/decision$/);
+      if (method === 'POST' && approvalDecisionMatch) {
+        if (!this.requireScope(client, 'tasks.manage') || client.kind !== 'desktop') {
+          this.sendError(res, 403, 'FORBIDDEN', 'Only interactive desktop client can decide approvals', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as { decision?: 'approve' | 'reject'; auto_start?: boolean };
+        if (raw.decision !== 'approve' && raw.decision !== 'reject') {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'decision must be approve or reject', requestId);
+          return;
+        }
+        const result = this.storage.decideApproval(approvalDecisionMatch[1]!, raw.decision, client.client_id, requestId);
+        if (!result) {
+          this.sendError(res, 409, 'VERSION_CONFLICT', 'Approval not pending or invalidated by task modification', requestId);
+          return;
+        }
+        for (const ev of result.events) this.eventBus.publish(ev);
+
+        let startedRun = null;
+        if (raw.decision === 'approve' && raw.auto_start !== false) {
+          try {
+            startedRun = this.runtime.startTaskExecution(result.task.id);
+          } catch {
+            // If agent binary is missing or upstream blocked, task stays queued cleanly
+          }
+        }
+        this.sendJson(res, 200, { approval: result.approval, task: this.storage.getTask(result.task.id), run: startedRun }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/runs') {
+        if (!this.requireScope(client, 'tasks.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.read scope', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listRuns(80) }, requestId);
+        return;
+      }
+
+      const runLogsMatch = pathname.match(/^\/v1\/runs\/([^/]+)\/logs$/);
+      if (method === 'GET' && runLogsMatch) {
+        if (!this.requireScope(client, 'tasks.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.read scope', requestId);
+          return;
+        }
+        const after = Number(url.searchParams.get('after') ?? '0');
+        this.sendJson(res, 200, { items: this.storage.listRunLogs(runLogsMatch[1]!, after, 400) }, requestId);
+        return;
+      }
+
+      const runCancelMatch = pathname.match(/^\/v1\/runs\/([^/]+)\/cancel$/);
+      if (method === 'POST' && runCancelMatch) {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        const ok = this.runtime.cancelRun(runCancelMatch[1]!);
+        this.sendJson(res, 200, { cancel_requested: ok }, requestId);
+        return;
+      }
+
+      const runPauseMatch = pathname.match(/^\/v1\/runs\/([^/]+)\/pause$/);
+      if (method === 'POST' && runPauseMatch) {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        try {
+          this.runtime.pauseRun(runPauseMatch[1]!);
+        } catch (err) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', err instanceof Error ? err.message : 'Pause unsupported', requestId);
+        }
+        return;
+      }
+
+      const runReconcileMatch = pathname.match(/^\/v1\/runs\/([^/]+)\/reconcile$/);
+      if (method === 'POST' && runReconcileMatch) {
+        if (!this.requireScope(client, 'tasks.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.manage scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as { resolution?: 'failed' | 'cancelled' };
+        const resolution = raw.resolution === 'cancelled' ? 'cancelled' : 'failed';
+        const resolved = this.storage.resolveReconcilingRun(runReconcileMatch[1]!, resolution);
+        if (!resolved) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Run not in reconciling state', requestId);
+          return;
+        }
+        for (const ev of resolved.events) this.eventBus.publish(ev);
+        this.sendJson(res, 200, { run: resolved.run }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/artifacts') {
+        if (!this.requireScope(client, 'tasks.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing tasks.read scope', requestId);
+          return;
+        }
+        const taskId = url.searchParams.get('taskId') ?? undefined;
+        this.sendJson(res, 200, { items: this.storage.listArtifacts(taskId) }, requestId);
         return;
       }
 
