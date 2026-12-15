@@ -26,6 +26,7 @@ import type {
 } from '@nexus-ai/contracts';
 import { getNexusApi } from '../lib/api';
 import { labelMeasurement } from '../lib/i18n';
+import { TelemetryBoard } from './TelemetryBoard';
 
 interface UsageViewProps {
   locale: Locale;
@@ -330,7 +331,7 @@ export const UsageView: React.FC<UsageViewProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="nx-surface-elevated inline-flex rounded-xl p-1">
-            {(['24h', '7d', '30d'] as TimeRange[]).map((r) => (
+            {(['24h', '7d', '30d', 'all'] as TimeRange[]).map((r) => (
               <button
                 key={r}
                 type="button"
@@ -413,183 +414,16 @@ export const UsageView: React.FC<UsageViewProps> = ({
         })}
       </div>
 
-      {/* TAB 1: TOKEN ANALYTICS */}
-      {tab === 'tokens' && summary && (
+      {/* TAB 1: TOKEN ANALYTICS (Image-2 Violet Telemetry + 3-Company Split) */}
+      {tab === 'tokens' && (
         <div className="space-y-5">
-          {/* Breakdown KPI Row */}
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-            {[
-              {
-                label: locale === 'zh-CN' ? '有效总 Tokens' : 'Total Tokens',
-                val: summary.totals.total_tokens !== null ? formatCompact(summary.totals.total_tokens) : locale === 'zh-CN' ? '未知' : 'Unknown',
-                sub: `${summary.totals.request_count} reqs`,
-                badge: labelMeasurement(summary.totals.measurement, locale),
-              },
-              {
-                label: 'Input Tokens',
-                val: summary.totals.request_count > 0 ? formatCompact(summary.totals.input_tokens) : '—',
-                sub: 'Prompt / Context',
-                badge: summary.totals.request_count > 0 ? '实测' : '未知',
-              },
-              {
-                label: 'Output Tokens',
-                val: summary.totals.request_count > 0 ? formatCompact(summary.totals.output_tokens) : '—',
-                sub: 'Completion',
-                badge: summary.totals.request_count > 0 ? '实测' : '未知',
-              },
-              {
-                label: 'Cache Tokens',
-                val: summary.totals.request_count > 0 ? formatCompact(summary.totals.cache_tokens) : '—',
-                sub: 'Read + Write',
-                badge: summary.totals.request_count > 0 ? '单列' : '未知',
-              },
-              {
-                label: 'Reasoning Tokens',
-                val: summary.totals.reasoning_tokens !== null ? formatCompact(summary.totals.reasoning_tokens) : locale === 'zh-CN' ? '未知' : 'Unknown',
-                sub: locale === 'zh-CN' ? '仅来源提供时统计' : 'Only when reported',
-                badge: summary.totals.reasoning_tokens !== null ? '实测' : '未知',
-              },
-            ].map((c) => (
-              <div key={c.label} className="nx-card rounded-2xl p-4">
-                <div className="flex items-center justify-between text-[11px] text-[var(--nx-text-secondary)]">
-                  <span>{c.label}</span>
-                  <span className="rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10px] text-indigo-400">{c.badge}</span>
-                </div>
-                <div className="nx-mono mt-3 text-2xl font-semibold text-[var(--nx-text)]">{c.val}</div>
-                <div className="mt-1 text-[10px] text-[var(--nx-text-muted)]">{c.sub}</div>
-              </div>
-            ))}
-          </div>
-
-          {/* Daily Token Trend SVG Chart */}
-          <div className="nx-card rounded-2xl p-5">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold text-[var(--nx-text)]">
-                  {locale === 'zh-CN' ? '每日 Token 消耗趋势' : 'Daily Token Consumption'}
-                </h2>
-                <p className="text-[11px] text-[var(--nx-text-muted)]">
-                  {locale === 'zh-CN' ? `时间范围 ${timeRange} · 时区 ${summary.timezone}` : `Range ${timeRange} · TZ ${summary.timezone}`}
-                </p>
-              </div>
-              <Activity className="h-4 w-4 text-indigo-400" />
-            </div>
-
-            {summary.daily_trend.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--nx-border-strong)] py-12 text-center">
-                <p className="text-xs font-medium text-[var(--nx-text)]">
-                  {locale === 'zh-CN' ? '当前时间范围内暂无实测用量记录' : 'No verified usage records in this range'}
-                </p>
-                <p className="mt-1 text-[11px] text-[var(--nx-text-muted)]">
-                  {locale === 'zh-CN'
-                    ? '点击右上角「添加数据源」扫描本机 Claude Code 日志，或点击「导入 JSON / CSV」导入官方导出。'
-                    : 'Add a local Claude Code connection or import official JSON/CSV usage exports.'}
-                </p>
-              </div>
-            ) : (
-              <div className="h-52 w-full">
-                <svg viewBox={`0 0 ${Math.max(summary.daily_trend.length * 64, 320)} 180`} className="h-full w-full overflow-visible">
-                  <defs>
-                    <linearGradient id="nxBarGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity="0.95" />
-                      <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.35" />
-                    </linearGradient>
-                  </defs>
-                  {summary.daily_trend.map((d, idx) => {
-                    const barHeight = Math.max(8, (d.total_tokens / maxDailyTokens) * 125);
-                    const x = idx * 64 + 16;
-                    const y = 148 - barHeight;
-                    return (
-                      <g key={d.date}>
-                        <rect x={x} y={y} width={34} height={barHeight} rx={8} fill="url(#nxBarGrad)" />
-                        <text x={x + 17} y={y - 6} textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                          {formatCompact(d.total_tokens)}
-                        </text>
-                        <text x={x + 17} y={168} textAnchor="middle" fill="#64748b" fontSize="10" fontFamily="monospace">
-                          {d.date.slice(5)}
-                        </text>
-                      </g>
-                    );
-                  })}
-                </svg>
-              </div>
-            )}
-          </div>
-
-          {/* Provider Share + Model Leaderboard */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="nx-card rounded-2xl p-5 lg:col-span-5">
-              <h3 className="mb-4 text-sm font-semibold text-[var(--nx-text)]">
-                {locale === 'zh-CN' ? '平台使用占比' : 'Share by Provider'}
-              </h3>
-              {summary.by_provider.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--nx-text-muted)]">暂无数据</div>
-              ) : (
-                <div className="space-y-3">
-                  {summary.by_provider.map((p) => {
-                    const pct = summary.totals.total_tokens
-                      ? Math.round((p.total_tokens / summary.totals.total_tokens) * 100)
-                      : 0;
-                    return (
-                      <div key={p.provider} className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium capitalize text-[var(--nx-text)]">{p.provider}</span>
-                          <span className="nx-mono text-[11px] text-[var(--nx-text-secondary)]">
-                            {formatCompact(p.total_tokens)} ({pct}%)
-                          </span>
-                        </div>
-                        <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--nx-surface-elevated)]">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400"
-                            style={{ width: `${Math.max(4, pct)}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <div className="nx-card rounded-2xl p-5 lg:col-span-7">
-              <h3 className="mb-4 text-sm font-semibold text-[var(--nx-text)]">
-                {locale === 'zh-CN' ? '模型消耗排行（含独立估算价）' : 'Model Leaderboard'}
-              </h3>
-              {summary.by_model.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--nx-text-muted)]">暂无数据</div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[var(--nx-border)] text-[10px] uppercase text-[var(--nx-text-muted)]">
-                        <th className="pb-2">Model</th>
-                        <th className="pb-2">Reqs</th>
-                        <th className="pb-2">Input / Output</th>
-                        <th className="pb-2 text-right">Est. USD (估算)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--nx-border)]">
-                      {summary.by_model.map((m) => (
-                        <tr key={`${m.provider}:${m.model}`}>
-                          <td className="py-2.5">
-                            <div className="nx-mono font-medium text-[var(--nx-text)]">{m.model}</div>
-                            <div className="text-[10px] capitalize text-[var(--nx-text-muted)]">{m.provider}</div>
-                          </td>
-                          <td className="nx-mono py-2.5 text-[var(--nx-text-secondary)]">{m.request_count}</td>
-                          <td className="nx-mono py-2.5 text-[var(--nx-text-secondary)]">
-                            {formatCompact(m.input_tokens)} / {formatCompact(m.output_tokens)}
-                          </td>
-                          <td className="nx-mono py-2.5 text-right text-amber-400">
-                            {m.estimated_cost_usd ? `$${m.estimated_cost_usd}` : '未知'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
+          <TelemetryBoard
+            locale={locale}
+            timeRange={timeRange}
+            onChangeTimeRange={onChangeTimeRange}
+            onSyncLocalAccounts={handleDiscoverLocal}
+            syncing={loading}
+          />
         </div>
       )}
 

@@ -8,14 +8,26 @@ function defaultGeminiDir(): string {
   return path.join(os.homedir(), '.gemini');
 }
 
+function inferCompanyFromModel(model: string): 'google' | 'anthropic' | 'openai' | 'deepseek' {
+  const m = model.toLowerCase();
+  if (m.includes('claude')) return 'anthropic';
+  if (m.includes('gpt') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4') || m.includes('codex')) {
+    return 'openai';
+  }
+  if (m.includes('deepseek')) return 'deepseek';
+  return 'google';
+}
+
 function findTranscriptFiles(baseGeminiDir: string): string[] {
   const results: string[] = [];
-  const brainDir = path.join(baseGeminiDir, 'antigravity', 'brain');
-  if (fs.existsSync(brainDir)) {
-    for (const conv of fs.readdirSync(brainDir, { withFileTypes: true })) {
-      if (!conv.isDirectory()) continue;
-      const tf = path.join(brainDir, conv.name, '.system_generated', 'logs', 'transcript.jsonl');
-      if (fs.existsSync(tf)) results.push(tf);
+  for (const sub of ['antigravity', 'antigravity-cli']) {
+    const brainDir = path.join(baseGeminiDir, sub, 'brain');
+    if (fs.existsSync(brainDir)) {
+      for (const conv of fs.readdirSync(brainDir, { withFileTypes: true })) {
+        if (!conv.isDirectory()) continue;
+        const tf = path.join(brainDir, conv.name, '.system_generated', 'logs', 'transcript.jsonl');
+        if (fs.existsSync(tf)) results.push(tf);
+      }
     }
   }
 
@@ -60,13 +72,14 @@ export function parseGeminiLocalTranscriptLines(
       const cacheTok = obj.cache_read_tokens ?? 0;
       if (inTok === 0 && outTok === 0 && cacheTok === 0) continue;
 
+      const modelName = obj.model ?? 'gemini-local';
       facts.push({
-        provider: 'google',
+        provider: inferCompanyFromModel(modelName),
         source: 'gemini-local',
         source_kind: 'local_account_session',
         connection_id: meta.connectionId,
         account_id: meta.accountId,
-        model: obj.model ?? 'gemini-local',
+        model: modelName,
         source_record_id: `${meta.convTag}:step:${obj.step_index ?? i}`,
         granularity: 'request',
         timestamp: obj.created_at ?? new Date().toISOString(),

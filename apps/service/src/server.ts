@@ -139,7 +139,7 @@ export class NexusService {
     const existing = this.storage.listClients().find((c) => c.client_id === 'cli_desktop_primary');
     const token = providedToken ?? `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
     if (existing) {
-      this.storage.rotateClientToken('cli_desktop_primary', token);
+      this.storage.rotateClientToken('cli_desktop_primary', token, DESKTOP_SCOPES);
       return token;
     }
     this.storage.registerClient({
@@ -783,6 +783,18 @@ export class NexusService {
         const settings = this.storage.getSettings();
         const range = (url.searchParams.get('range') as TimeRange | null) ?? settings.dashboard_time_range;
         this.sendJson(res, 200, this.storage.getUsageSummary(range, settings.timezone), requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/usage/telemetry') {
+        if (!this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing usage.read scope', requestId);
+          return;
+        }
+        const settings = this.storage.getSettings();
+        const range = (url.searchParams.get('range') as TimeRange | null) ?? settings.dashboard_time_range;
+        const provider = url.searchParams.get('provider') ?? 'all';
+        this.sendJson(res, 200, this.storage.getTelemetryDashboard(range, provider), requestId);
         return;
       }
 

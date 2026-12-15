@@ -13,6 +13,7 @@ import {
   type ChargeRecord,
   type ClientKind,
   type ClientRecord,
+  type CompanyTelemetrySummary,
   type ConnectionCapabilities,
   type ConnectionRecord,
   type CreateChargeInput,
@@ -39,6 +40,7 @@ import {
   type TaskPriority,
   type TaskRecord,
   type TaskStatus,
+  type TelemetryDashboardData,
   type TimeRange,
   type TokenSemantics,
   type UpdatePromptInput,
@@ -48,7 +50,7 @@ import {
   type UsageSummary,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 interface Migration {
   version: number;
@@ -431,18 +433,38 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_prompt_versions_lookup ON prompt_versions (prompt_id, version DESC);
     `,
   },
+  {
+    version: 5,
+    name: 'v0_4_2_company_attribution_and_nextgen_pricing',
+    sql: `
+      UPDATE usage_facts SET provider = 'anthropic' WHERE lower(model) LIKE '%claude%';
+      UPDATE usage_facts SET provider = 'google' WHERE lower(model) LIKE '%gemini%';
+      UPDATE usage_facts SET provider = 'openai' WHERE lower(model) LIKE 'gpt-%' OR lower(model) LIKE 'o1%' OR lower(model) LIKE 'o3%' OR lower(model) LIKE 'o4%';
+      UPDATE usage_facts SET provider = 'deepseek' WHERE lower(model) LIKE '%deepseek%';
+      UPDATE settings SET dashboard_time_range = '7d' WHERE id = 1 AND version = 1;
+    `,
+  },
 ];
 
 const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
+  { provider: 'openai', model: 'gpt-6.3', currency: 'USD', input_per_1m: 2.5, output_per_1m: 10.0, cache_read_per_1m: 0.5, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Reference Pricing' },
+  { provider: 'openai', model: 'gpt-6.2', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.4, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Reference Pricing' },
+  { provider: 'openai', model: 'gpt-6', currency: 'USD', input_per_1m: 2.5, output_per_1m: 10.0, cache_read_per_1m: 0.5, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Reference Pricing' },
+  { provider: 'openai', model: 'gpt-5', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.4, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Reference Pricing' },
   { provider: 'openai', model: 'gpt-4o', currency: 'USD', input_per_1m: 2.5, output_per_1m: 10.0, cache_read_per_1m: 1.25, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
   { provider: 'openai', model: 'gpt-4o-mini', currency: 'USD', input_per_1m: 0.15, output_per_1m: 0.6, cache_read_per_1m: 0.075, effective_from: '2025-01-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
   { provider: 'openai', model: 'gpt-4.1', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.5, effective_from: '2025-04-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
   { provider: 'openai', model: 'o3', currency: 'USD', input_per_1m: 2.0, output_per_1m: 8.0, cache_read_per_1m: 0.5, effective_from: '2025-04-01T00:00:00Z', source_label: 'OpenAI Public Pricing' },
+  { provider: 'anthropic', model: 'claude-opus-5', currency: 'USD', input_per_1m: 5.0, output_per_1m: 25.0, cache_read_per_1m: 0.5, effective_from: '2025-05-01T00:00:00Z', source_label: 'Anthropic Reference Pricing' },
   { provider: 'anthropic', model: 'claude-3-7-sonnet', currency: 'USD', input_per_1m: 3.0, output_per_1m: 15.0, cache_read_per_1m: 0.3, effective_from: '2025-02-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
   { provider: 'anthropic', model: 'claude-sonnet-4', currency: 'USD', input_per_1m: 3.0, output_per_1m: 15.0, cache_read_per_1m: 0.3, effective_from: '2025-05-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
   { provider: 'anthropic', model: 'claude-opus-4', currency: 'USD', input_per_1m: 15.0, output_per_1m: 75.0, cache_read_per_1m: 1.5, effective_from: '2025-05-01T00:00:00Z', source_label: 'Anthropic Public Pricing' },
+  { provider: 'google', model: 'gemini-4-carbon', currency: 'USD', input_per_1m: 2.5, output_per_1m: 15.0, cache_read_per_1m: 0.5, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini Reference Pricing' },
+  { provider: 'google', model: 'gemini-4-neon', currency: 'USD', input_per_1m: 1.25, output_per_1m: 10.0, cache_read_per_1m: 0.31, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini Reference Pricing' },
+  { provider: 'google', model: 'gemini-4-hydrogen', currency: 'USD', input_per_1m: 0.3, output_per_1m: 1.2, cache_read_per_1m: 0.075, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini Reference Pricing' },
   { provider: 'google', model: 'gemini-2.5-pro', currency: 'USD', input_per_1m: 1.25, output_per_1m: 10.0, cache_read_per_1m: 0.31, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini API Pricing' },
   { provider: 'google', model: 'gemini-2.5-flash', currency: 'USD', input_per_1m: 0.15, output_per_1m: 0.6, cache_read_per_1m: 0.0375, effective_from: '2025-04-01T00:00:00Z', source_label: 'Google Gemini API Pricing' },
+  { provider: 'deepseek', model: 'deepseek-v4', currency: 'USD', input_per_1m: 0.27, output_per_1m: 1.1, cache_read_per_1m: 0.07, effective_from: '2025-01-01T00:00:00Z', source_label: 'DeepSeek Reference Pricing' },
   { provider: 'deepseek', model: 'deepseek-chat', currency: 'USD', input_per_1m: 0.27, output_per_1m: 1.1, cache_read_per_1m: 0.07, effective_from: '2025-01-01T00:00:00Z', source_label: 'DeepSeek Public Pricing' },
   { provider: 'deepseek', model: 'deepseek-reasoner', currency: 'USD', input_per_1m: 0.55, output_per_1m: 2.19, cache_read_per_1m: 0.14, effective_from: '2025-01-01T00:00:00Z', source_label: 'DeepSeek Public Pricing' },
 ];
@@ -546,9 +568,18 @@ export function computeEffectiveTotalTokens(
 }
 
 function rangeToSinceIso(range: TimeRange): string {
+  if (range === 'all') return '2000-01-01T00:00:00.000Z';
   const now = Date.now();
   const ms = range === '24h' ? 24 * 3600 * 1000 : range === '7d' ? 7 * 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000;
   return new Date(now - ms).toISOString();
+}
+
+export function normalizeModelFamily(model: string): string {
+  // Collapse effort/tier suffixes so models group cleanly like Image 2:
+  // gemini-4-carbon-high -> gemini-4-carbon, claude-opus-5-5-high -> claude-opus-5-5
+  return model
+    .replace(/-(tiered-high|tiered-medium|tiered-low|high|medium|low)$/i, '')
+    .replace(/-\d{8}$/, '');
 }
 
 export class NexusStorage {
@@ -627,25 +658,27 @@ export class NexusStorage {
   }
 
   private ensureDefaultPrices(): void {
-    const row = this.db.prepare('SELECT COUNT(*) as c FROM price_versions').get() as { c: number };
-    if (row.c > 0) return;
-    const stmt = this.db.prepare(
+    const checkStmt = this.db.prepare('SELECT id FROM price_versions WHERE provider = ? AND model = ? LIMIT 1');
+    const insertStmt = this.db.prepare(
       `INSERT INTO price_versions (
         id, provider, model, currency, input_per_1m, output_per_1m, cache_read_per_1m, effective_from, source_label
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const p of DEFAULT_PRICES) {
-      stmt.run(
-        `prc_${crypto.randomBytes(5).toString('hex')}`,
-        p.provider,
-        p.model,
-        p.currency,
-        p.input_per_1m,
-        p.output_per_1m,
-        p.cache_read_per_1m,
-        p.effective_from,
-        p.source_label,
-      );
+      const exists = checkStmt.get(p.provider, p.model);
+      if (!exists) {
+        insertStmt.run(
+          `prc_${crypto.randomBytes(5).toString('hex')}`,
+          p.provider,
+          p.model,
+          p.currency,
+          p.input_per_1m,
+          p.output_per_1m,
+          p.cache_read_per_1m,
+          p.effective_from,
+          p.source_label,
+        );
+      }
     }
   }
 
@@ -1196,7 +1229,17 @@ export class NexusStorage {
     };
   }
 
-  public rotateClientToken(clientId: string, token: string): void {
+  public rotateClientToken(clientId: string, token: string, scopes?: string[]): void {
+    if (scopes) {
+      this.db
+        .prepare(
+          `UPDATE clients
+           SET token_hash = ?, scopes_json = ?, status = 'active', last_seen_at = ?
+           WHERE client_id = ?`,
+        )
+        .run(hashToken(token), JSON.stringify(scopes), new Date().toISOString(), clientId);
+      return;
+    }
     this.db
       .prepare(`UPDATE clients SET token_hash = ?, status = 'active', last_seen_at = ? WHERE client_id = ?`)
       .run(hashToken(token), new Date().toISOString(), clientId);
@@ -2285,6 +2328,343 @@ export class NexusStorage {
       daily_trend: Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
       costs_by_currency,
       quotas: this.listLatestQuotas(),
+    };
+  }
+
+  public getTelemetryDashboard(range: TimeRange, providerFilter = 'all'): TelemetryDashboardData {
+    const nowMs = Date.now();
+    const sinceIso = rangeToSinceIso(range);
+    const allFacts = this.db
+      .prepare('SELECT * FROM usage_facts WHERE timestamp >= ? ORDER BY timestamp ASC')
+      .all(sinceIso) as Array<{
+      provider: string;
+      model: string;
+      timestamp: string;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      cache_tokens: number | null;
+      reasoning_tokens: number | null;
+      token_semantics_json: string;
+      cost_micros: number | null;
+      currency: string | null;
+    }>;
+
+    const connections = this.listConnections();
+    const quotas = this.listLatestQuotas(nowMs);
+
+    // Compute per-company summaries across ALL facts in this time range so the 3 companies are ALWAYS separated & visible
+    const companyMeta: Array<{
+      id: CompanyTelemetrySummary['id'];
+      name: string;
+      subtitle: string;
+    }> = [
+      { id: 'openai', name: 'OpenAI · ChatGPT / Codex', subtitle: '本机 Codex / GPT 账号' },
+      { id: 'google', name: 'Google · Gemini', subtitle: '本机 Gemini / Antigravity 账号' },
+      { id: 'anthropic', name: 'Anthropic · Claude', subtitle: '本机 Claude / Claude Code 账号' },
+      { id: 'deepseek', name: 'DeepSeek', subtitle: 'DeepSeek 模型调用' },
+    ];
+
+    const companies: CompanyTelemetrySummary[] = [];
+    for (const cm of companyMeta) {
+      const cFacts = allFacts.filter((f) => f.provider === cm.id);
+      const isConnected = connections.some((c) => c.provider === cm.id && c.status === 'connected') || cFacts.length > 0;
+      if (cm.id === 'deepseek' && cFacts.length === 0 && !isConnected) continue;
+
+      let totalTok = 0;
+      let inDisplay = 0;
+      let outDisplay = 0;
+      let cacheDisplay = 0;
+      let costMicros = 0;
+      const modelCounts = new Map<string, number>();
+
+      for (const f of cFacts) {
+        const sem = JSON.parse(f.token_semantics_json) as TokenSemantics;
+        const effTotal = computeEffectiveTotalTokens(f.input_tokens, f.output_tokens, f.cache_tokens, sem);
+        const inpWithCache =
+          sem.cache === 'separate' ? (f.input_tokens ?? 0) + (f.cache_tokens ?? 0) : (f.input_tokens ?? 0);
+        const out = f.output_tokens ?? 0;
+        const cac = f.cache_tokens ?? 0;
+
+        totalTok += effTotal;
+        inDisplay += inpWithCache;
+        outDisplay += out;
+        cacheDisplay += cac;
+
+        const est =
+          f.cost_micros !== null && (!f.currency || f.currency === 'USD')
+            ? f.cost_micros
+            : (this.estimateFactCostMicros(f.provider, f.model, f.input_tokens, f.output_tokens, f.cache_tokens, sem) ?? 0);
+        costMicros += est;
+
+        const normModel = normalizeModelFamily(f.model);
+        modelCounts.set(normModel, (modelCounts.get(normModel) ?? 0) + effTotal);
+      }
+
+      const cQuotas = quotas.filter((q) => q.provider === cm.id);
+      const q5h = cQuotas.find((q) => q.window_id === '5h');
+      const qWeekly = cQuotas.find((q) => q.window_id === 'weekly');
+
+      const topModels = Array.from(modelCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([m]) => m);
+
+      companies.push({
+        id: cm.id,
+        name: cm.name,
+        subtitle: cm.subtitle,
+        connected: isConnected,
+        requests: cFacts.length,
+        total_tokens: totalTok,
+        input_tokens: inDisplay,
+        output_tokens: outDisplay,
+        cache_tokens: cacheDisplay,
+        cache_hit_percent: inDisplay > 0 ? Number(((cacheDisplay / inDisplay) * 100).toFixed(1)) : 0,
+        estimated_cost_usd: Number((costMicros / 1_000_000).toFixed(2)),
+        quota_5h_percent: q5h?.percent_used ?? null,
+        quota_weekly_percent: qWeekly?.percent_used ?? null,
+        reset_at: qWeekly?.reset_at ?? q5h?.reset_at ?? null,
+        top_models: topModels,
+      });
+    }
+
+    // Filter facts for the main charts according to providerFilter
+    const filteredFacts =
+      providerFilter && providerFilter !== 'all'
+        ? allFacts.filter((f) => f.provider === providerFilter)
+        : allFacts;
+
+    let startMs =
+      range === 'all' && filteredFacts[0]
+        ? Date.parse(filteredFacts[0].timestamp)
+        : range === '24h'
+          ? nowMs - 24 * 3600_000
+          : range === '7d'
+            ? nowMs - 7 * 24 * 3600_000
+            : nowMs - 30 * 24 * 3600_000;
+
+    if (!Number.isFinite(startMs) || startMs >= nowMs) {
+      startMs = nowMs - 24 * 3600_000;
+    }
+    const spanMs = Math.max(3600_000, nowMs - startMs);
+
+    // Sparklines (24 buckets)
+    const SPARK_BUCKETS = 24;
+    const reqSeries = new Array<number>(SPARK_BUCKETS).fill(0);
+    const tokSeries = new Array<number>(SPARK_BUCKETS).fill(0);
+    const costSeries = new Array<number>(SPARK_BUCKETS).fill(0);
+
+    // Heatmap (36 cols x 7 rows = 252 chronological sub-slots, laid out col-major like GitHub/Telemetry heatmaps)
+    const HM_COLS = 36;
+    const HM_ROWS = 7;
+    const HM_TOTAL = HM_COLS * HM_ROWS;
+    const hmTokens = new Array<number>(HM_TOTAL).fill(0);
+    const hmReqs = new Array<number>(HM_TOTAL).fill(0);
+    const hmCost = new Array<number>(HM_TOTAL).fill(0);
+
+    // Model Health Timeline (32 slots) & Distributions
+    const HEALTH_SLOTS = 32;
+    const modelAgg = new Map<
+      string,
+      {
+        provider: string;
+        requests: number;
+        tokens: number;
+        costMicros: number;
+        slots: Array<'idle' | 'ok' | 'error'>;
+      }
+    >();
+
+    let grandTotalTokens = 0;
+    let grandInputDisplay = 0;
+    let grandOutputDisplay = 0;
+    let grandCacheDisplay = 0;
+    let grandCostMicros = 0;
+
+    for (const f of filteredFacts) {
+      const ts = Date.parse(f.timestamp);
+      const ratio = Number.isFinite(ts) ? Math.min(0.9999, Math.max(0, (ts - startMs) / spanMs)) : 0.9999;
+
+      const sem = JSON.parse(f.token_semantics_json) as TokenSemantics;
+      const effTotal = computeEffectiveTotalTokens(f.input_tokens, f.output_tokens, f.cache_tokens, sem);
+      const inpWithCache =
+        sem.cache === 'separate' ? (f.input_tokens ?? 0) + (f.cache_tokens ?? 0) : (f.input_tokens ?? 0);
+      const out = f.output_tokens ?? 0;
+      const cac = f.cache_tokens ?? 0;
+      const estMicros =
+        f.cost_micros !== null && (!f.currency || f.currency === 'USD')
+          ? f.cost_micros
+          : (this.estimateFactCostMicros(f.provider, f.model, f.input_tokens, f.output_tokens, f.cache_tokens, sem) ?? 0);
+
+      grandTotalTokens += effTotal;
+      grandInputDisplay += inpWithCache;
+      grandOutputDisplay += out;
+      grandCacheDisplay += cac;
+      grandCostMicros += estMicros;
+
+      const sIdx = Math.floor(ratio * SPARK_BUCKETS);
+      reqSeries[sIdx] = (reqSeries[sIdx] ?? 0) + 1;
+      tokSeries[sIdx] = (tokSeries[sIdx] ?? 0) + effTotal;
+      costSeries[sIdx] = Number(((costSeries[sIdx] ?? 0) + estMicros / 1_000_000).toFixed(4));
+
+      const hmIdx = Math.floor(ratio * HM_TOTAL);
+      hmTokens[hmIdx] = (hmTokens[hmIdx] ?? 0) + effTotal;
+      hmReqs[hmIdx] = (hmReqs[hmIdx] ?? 0) + 1;
+      hmCost[hmIdx] = Number(((hmCost[hmIdx] ?? 0) + estMicros / 1_000_000).toFixed(4));
+
+      const normModel = normalizeModelFamily(f.model);
+      let mEntry = modelAgg.get(normModel);
+      if (!mEntry) {
+        mEntry = {
+          provider: f.provider,
+          requests: 0,
+          tokens: 0,
+          costMicros: 0,
+          slots: new Array<'idle' | 'ok' | 'error'>(HEALTH_SLOTS).fill('idle'),
+        };
+        modelAgg.set(normModel, mEntry);
+      }
+      mEntry.requests += 1;
+      mEntry.tokens += effTotal;
+      mEntry.costMicros += estMicros;
+      const hSlot = Math.floor(ratio * HEALTH_SLOTS);
+      mEntry.slots[hSlot] = 'ok';
+    }
+
+    // Check failed runs in this window so error counts reflect real local runs
+    const failedRunsRow = this.db
+      .prepare(`SELECT COUNT(*) as c FROM runs WHERE status = 'failed' AND created_at >= ?`)
+      .get(new Date(startMs).toISOString()) as { c: number };
+    const failedCount = failedRunsRow?.c ?? 0;
+
+    // Confirmed actual USD charges
+    const chargeRow = this.db
+      .prepare(`SELECT COALESCE(SUM(amount_micros), 0) as s FROM charges WHERE currency = 'USD' AND booked_at >= ?`)
+      .get(new Date(startMs).toISOString()) as { s: number };
+    const confirmedUsd = Number(((chargeRow?.s ?? 0) / 1_000_000).toFixed(2));
+
+    // Build heatmap cells & 5 x-axis time labels
+    const cells: TelemetryDashboardData['heatmap']['cells'] = [];
+    for (let col = 0; col < HM_COLS; col++) {
+      for (let row = 0; row < HM_ROWS; row++) {
+        const idx = col * HM_ROWS + row;
+        const slotTime = new Date(startMs + ((idx + 0.5) / HM_TOTAL) * spanMs);
+        const label =
+          range === '24h'
+            ? slotTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+            : `${slotTime.getMonth() + 1}/${slotTime.getDate()} ${slotTime.toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              })}`;
+        cells.push({
+          row,
+          col,
+          tokens: hmTokens[idx] ?? 0,
+          requests: hmReqs[idx] ?? 0,
+          cost_usd: hmCost[idx] ?? 0,
+          label,
+        });
+      }
+    }
+
+    const x_labels: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t = new Date(startMs + (i / 4) * spanMs);
+      x_labels.push(
+        range === '24h'
+          ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+          : `${t.getMonth() + 1}/${t.getDate()} ${t.toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            })}`,
+      );
+    }
+
+    const sortedModels = Array.from(modelAgg.entries()).sort((a, b) => b[1].tokens - a[1].tokens);
+    const totalCostUsd = Number((grandCostMicros / 1_000_000).toFixed(2));
+
+    const distributions: TelemetryDashboardData['distributions'] = sortedModels.slice(0, 6).map(([model, m]) => {
+      const mUsd = Number((m.costMicros / 1_000_000).toFixed(2));
+      return {
+        model,
+        provider: m.provider,
+        tokens: m.tokens,
+        token_percent: grandTotalTokens > 0 ? Number(((m.tokens / grandTotalTokens) * 100).toFixed(1)) : 0,
+        cost_usd: mUsd,
+        cost_percent: grandCostMicros > 0 ? Number(((m.costMicros / grandCostMicros) * 100).toFixed(1)) : 0,
+      };
+    });
+
+    const model_health: TelemetryDashboardData['model_health'] = sortedModels.slice(0, 6).map(([model, m]) => ({
+      model,
+      provider: m.provider,
+      requests: m.requests,
+      success_rate: 100,
+      slots: m.slots,
+    }));
+
+    // Build reset summary banner matching Image 2
+    const resetParts: string[] = [];
+    for (const c of companies) {
+      if (c.reset_at) {
+        const d = new Date(c.reset_at);
+        const tag = c.id === 'openai' ? 'GPT' : c.id === 'google' ? 'Gemini' : 'Claude';
+        resetParts.push(
+          `${tag} ${d.getMonth() + 1}/${d.getDate()} ${d.toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          })} 重置`,
+        );
+      }
+    }
+    const fmtStart = new Date(startMs);
+    const startStr = `${fmtStart.getFullYear()}/${String(fmtStart.getMonth() + 1).padStart(2, '0')}/${String(
+      fmtStart.getDate(),
+    ).padStart(2, '0')} ${fmtStart.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+    const resetBanner =
+      resetParts.length > 0 ? `${startStr} - 现在 (${resetParts.join(' / ')})` : `${startStr} - 现在`;
+
+    return {
+      generated_at: new Date(nowMs).toISOString(),
+      range,
+      provider_filter: providerFilter,
+      window_start: new Date(startMs).toISOString(),
+      window_end: new Date(nowMs).toISOString(),
+      reset_banner: resetBanner,
+      companies,
+      requests_card: {
+        total: filteredFacts.length,
+        succeeded: filteredFacts.length,
+        failed: failedCount,
+        series: reqSeries,
+      },
+      tokens_card: {
+        total: grandTotalTokens,
+        input_display: grandInputDisplay,
+        output_display: grandOutputDisplay,
+        cache_display: grandCacheDisplay,
+        cache_hit_percent:
+          grandInputDisplay > 0 ? Number(((grandCacheDisplay / grandInputDisplay) * 100).toFixed(1)) : 0,
+        series: tokSeries,
+      },
+      cost_card: {
+        total_usd: totalCostUsd,
+        avg_per_request_usd:
+          filteredFacts.length > 0 ? Number((totalCostUsd / filteredFacts.length).toFixed(2)) : 0,
+        confirmed_actual_usd: confirmedUsd,
+        series: costSeries,
+      },
+      heatmap: {
+        rows: HM_ROWS,
+        cols: HM_COLS,
+        cells,
+        x_labels,
+      },
+      model_health,
+      distributions,
     };
   }
 

@@ -2,6 +2,18 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.4.2] - 2026-12-15
+
+### Fixed
+- 修复老数据库升级后 `cli_desktop_primary` 未同步新增权限导致点击同步报错 `Missing connections.manage scope` 的问题（`rotateClientToken` 自动刷新 `DESKTOP_SCOPES`，桌面主进程持久化引导令牌）。
+- 修复本机 Gemini 日志仅扫描 `antigravity` 而漏扫 `antigravity-cli`、以及跨工具调用（如在 Antigravity 内调用 `claude-opus-5-5`）未按模型所属公司归类的问题。
+
+### Changed
+- **全新深紫遥测仪表盘 UI（对齐参考图设计）与三大公司独立分栏**：
+  - 新增 `TelemetryBoard.tsx` 与 `/v1/usage/telemetry` 接口：支持 **OpenAI (ChatGPT / Codex)**、**Google (Gemini)**、**Anthropic (Claude)** 三大公司独立分栏卡片与一键筛选切换。
+  - 实现顶部三张带底部紫色面积趋势折线（Sparkline）的核心指标卡（**请求次数 + 成功/错误**、**累计 Token + 输入/输出/缓存命中率**、**等效费用 + 单次均价**）。
+  - 实现 **7 × 36 紫色用量热力图**（支持 `Token / 请求 / 费用` 切换与悬停明细）、**32 时间槽模型健康时间线**，以及底部并排的 **Token 分布** 与 **费用分布** 多色 SVG 环形图。
+
 ## [0.4.1] - 2026-12-15
 
 ### Added

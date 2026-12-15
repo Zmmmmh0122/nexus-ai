@@ -27,6 +27,7 @@ import type {
   SessionInfo,
   Settings,
   TaskRecord,
+  TelemetryDashboardData,
   TimeRange,
   UpdatePromptInput,
   UpdateSettingsInput,
@@ -54,6 +55,7 @@ export interface NexusBridge {
   exportData: () => Promise<Record<string, unknown>>;
   // V0.2 Usage Intelligence
   getUsageSummary: (range?: TimeRange) => Promise<UsageSummary>;
+  getTelemetryDashboard: (range?: TimeRange, provider?: string) => Promise<TelemetryDashboardData>;
   importUsage: (payload: { raw_text?: string; provider?: string; source?: string }) => Promise<{
     inserted: number;
     duplicates: number;
@@ -179,6 +181,13 @@ const browserFallbackBridge: NexusBridge = {
   createBackup: () => browserFetch('/v1/backup', { method: 'POST' }),
   exportData: () => browserFetch('/v1/export', { method: 'POST' }),
   getUsageSummary: (range) => browserFetch(`/v1/usage/summary${range ? `?range=${range}` : ''}`),
+  getTelemetryDashboard: (range, provider) => {
+    const qs = new URLSearchParams();
+    if (range) qs.set('range', range);
+    if (provider) qs.set('provider', provider);
+    const s = qs.toString();
+    return browserFetch(`/v1/usage/telemetry${s ? `?${s}` : ''}`);
+  },
   importUsage: (payload) => browserFetch('/v1/usage/import', { method: 'POST', body: JSON.stringify(payload) }),
   listConnections: () => browserFetch('/v1/connections'),
   discoverLocalAccounts: () => browserFetch('/v1/connections/discover-local', { method: 'POST' }),

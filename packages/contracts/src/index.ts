@@ -41,7 +41,7 @@ export type Theme = z.infer<typeof ThemeSchema>;
 export const LocaleSchema = z.enum(['zh-CN', 'en-US']);
 export type Locale = z.infer<typeof LocaleSchema>;
 
-export const TimeRangeSchema = z.enum(['24h', '7d', '30d']);
+export const TimeRangeSchema = z.enum(['24h', '7d', '30d', 'all']);
 export type TimeRange = z.infer<typeof TimeRangeSchema>;
 
 export const ErrorCodeSchema = z.enum([
@@ -854,6 +854,84 @@ export const UpdatePromptInputSchema = z.object({
   change_note: z.string().max(200).nullable().optional(),
 });
 export type UpdatePromptInput = z.infer<typeof UpdatePromptInputSchema>;
+
+// ===== V0.4.2 Telemetry Dashboard (3-Company Separation & Heatmap/Donuts) =====
+
+export interface CompanyTelemetrySummary {
+  id: 'openai' | 'google' | 'anthropic' | 'deepseek';
+  name: string;
+  subtitle: string;
+  connected: boolean;
+  requests: number;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_tokens: number;
+  cache_hit_percent: number;
+  estimated_cost_usd: number;
+  quota_5h_percent: number | null;
+  quota_weekly_percent: number | null;
+  reset_at: string | null;
+  top_models: string[];
+}
+
+export interface TelemetryDashboardData {
+  generated_at: string;
+  range: TimeRange;
+  provider_filter: string;
+  window_start: string;
+  window_end: string;
+  reset_banner: string;
+  companies: CompanyTelemetrySummary[];
+  requests_card: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    series: number[];
+  };
+  tokens_card: {
+    total: number;
+    input_display: number;
+    output_display: number;
+    cache_display: number;
+    cache_hit_percent: number;
+    series: number[];
+  };
+  cost_card: {
+    total_usd: number;
+    avg_per_request_usd: number;
+    confirmed_actual_usd: number;
+    series: number[];
+  };
+  heatmap: {
+    rows: number;
+    cols: number;
+    cells: Array<{
+      row: number;
+      col: number;
+      tokens: number;
+      requests: number;
+      cost_usd: number;
+      label: string;
+    }>;
+    x_labels: string[];
+  };
+  model_health: Array<{
+    model: string;
+    provider: string;
+    requests: number;
+    success_rate: number;
+    slots: Array<'idle' | 'ok' | 'error'>;
+  }>;
+  distributions: Array<{
+    model: string;
+    provider: string;
+    tokens: number;
+    token_percent: number;
+    cost_usd: number;
+    cost_percent: number;
+  }>;
+}
 
 export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'kpi_summary', visible: true, order: 0 },

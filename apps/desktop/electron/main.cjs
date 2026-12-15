@@ -1,4 +1,6 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -6,7 +8,26 @@ const { spawn } = require('node:child_process');
 const SERVICE_PORT = Number(process.env.NEXUS_SERVICE_PORT || 47821);
 const SERVICE_HOST = '127.0.0.1';
 const SERVICE_BASE_URL = `http://${SERVICE_HOST}:${SERVICE_PORT}`;
-const DESKTOP_TOKEN = process.env.NEXUS_DESKTOP_TOKEN || `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
+
+function getOrCreatePersistentDesktopToken() {
+  if (process.env.NEXUS_DESKTOP_TOKEN) return process.env.NEXUS_DESKTOP_TOKEN;
+  const runtimeDir = path.join(
+    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+    'NexusAI',
+    'runtime',
+  );
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  const tokenFile = path.join(runtimeDir, 'desktop-bootstrap.token');
+  if (fs.existsSync(tokenFile)) {
+    const existing = fs.readFileSync(tokenFile, 'utf8').trim();
+    if (existing.startsWith('nx_desktop_')) return existing;
+  }
+  const fresh = `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
+  fs.writeFileSync(tokenFile, fresh, { encoding: 'utf8', mode: 0o600 });
+  return fresh;
+}
+
+const DESKTOP_TOKEN = getOrCreatePersistentDesktopToken();
 
 let mainWindow = null;
 let serviceChild = null;
@@ -152,6 +173,16 @@ function registerIpcHandlers() {
   ipcMain.handle(
     'nexus:usage:summary',
     guard((range) => serviceFetch(`/v1/usage/summary${range ? `?range=${encodeURIComponent(range)}` : ''}`)),
+  );
+  ipcMain.handle(
+    'nexus:usage:telemetry',
+    guard((range, provider) => {
+      const qs = new URLSearchParams();
+      if (range) qs.set('range', range);
+      if (provider) qs.set('provider', provider);
+      const s = qs.toString();
+      return serviceFetch(`/v1/usage/telemetry${s ? `?${s}` : ''}`);
+    }),
   );
   ipcMain.handle(
     'nexus:usage:import',
@@ -339,12 +370,12 @@ function createWindow() {
     height: 880,
     minWidth: 1024,
     minHeight: 680,
-    backgroundColor: '#090B10',
+    backgroundColor: '#0C0A14',
     title: 'Nexus AI（智枢）',
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#090B10',
-      symbolColor: '#94A3B8',
+      color: '#0C0A14',
+      symbolColor: '#A78BFA',
       height: 38,
     },
     webPreferences: {

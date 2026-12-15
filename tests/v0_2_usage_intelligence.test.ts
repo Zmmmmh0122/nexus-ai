@@ -421,6 +421,23 @@ describe('Nexus AI V0.2 Usage Intelligence (A02–A05)', () => {
       expect(summary.totals.reasoning_tokens).toBe(120);
       expect(summary.quotas.some((q) => q.window_id === 'weekly' && q.percent_used === 89)).toBe(true);
       expect(summary.quotas.some((q) => q.window_id === 'web_observed' && q.percent_used === 42)).toBe(true);
+
+      // Verify /v1/usage/telemetry separates OpenAI, Google, and Anthropic & builds 7x36 heatmap + donuts
+      const telRes = await fetch(`http://127.0.0.1:${port}/v1/usage/telemetry?range=7d&provider=all`, { headers });
+      expect(telRes.status).toBe(200);
+      const tel = (await telRes.json()) as {
+        companies: Array<{ id: string; requests: number; estimated_cost_usd: number }>;
+        heatmap: { rows: number; cols: number; cells: unknown[] };
+        requests_card: { series: number[] };
+        distributions: Array<{ model: string; cost_usd: number }>;
+      };
+      expect(tel.heatmap.rows).toBe(7);
+      expect(tel.heatmap.cols).toBe(36);
+      expect(tel.heatmap.cells.length).toBe(252);
+      expect(tel.requests_card.series.length).toBe(24);
+      expect(tel.companies.find((c) => c.id === 'openai')?.requests).toBe(1);
+      expect(tel.companies.find((c) => c.id === 'google')?.requests).toBe(1);
+      expect(tel.distributions.some((d) => d.model === 'gemini-4-neon' && d.cost_usd > 0)).toBe(true);
     } finally {
       await service.stop();
     }

@@ -21,6 +21,14 @@ function walkJsonlFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+function inferProviderFromModel(model: string): string {
+  const m = model.toLowerCase();
+  if (m.includes('deepseek')) return 'deepseek';
+  if (m.includes('gemini')) return 'google';
+  if (m.includes('gpt') || m.startsWith('o1') || m.startsWith('o3')) return 'openai';
+  return 'anthropic';
+}
+
 export function parseClaudeCodeJsonlLines(
   lines: string[],
   meta: { connectionId: string; accountId: string; fileTag: string },
@@ -50,13 +58,15 @@ export function parseClaudeCodeJsonlLines(
       const cacheTokens = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
       const recordId = obj.message?.id || obj.uuid || `${meta.fileTag}:L${i + 1}`;
 
+      const modelName = obj.message?.model ?? 'claude-unknown';
+
       facts.push({
-        provider: 'anthropic',
+        provider: inferProviderFromModel(modelName),
         source: 'claude-code',
         source_kind: 'cli_report',
         connection_id: meta.connectionId,
         account_id: meta.accountId,
-        model: obj.message?.model ?? 'claude-unknown',
+        model: modelName,
         source_record_id: recordId,
         granularity: 'request',
         timestamp: obj.timestamp ?? new Date().toISOString(),

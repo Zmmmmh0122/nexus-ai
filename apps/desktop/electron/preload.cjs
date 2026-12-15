@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('nexus', {
   exportData: () => ipcRenderer.invoke('nexus:export:create'),
   // V0.2 Usage Intelligence
   getUsageSummary: (range) => ipcRenderer.invoke('nexus:usage:summary', range),
+  getTelemetryDashboard: (range, provider) => ipcRenderer.invoke('nexus:usage:telemetry', range, provider),
   importUsage: (payload) => ipcRenderer.invoke('nexus:usage:import', payload),
   listConnections: () => ipcRenderer.invoke('nexus:connections:list'),
   discoverLocalAccounts: () => ipcRenderer.invoke('nexus:connections:discoverLocal'),

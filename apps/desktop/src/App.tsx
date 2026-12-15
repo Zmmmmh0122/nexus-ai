@@ -28,7 +28,7 @@ const FALLBACK_SETTINGS: Settings = {
   theme: 'dark',
   locale: 'zh-CN',
   timezone: 'Asia/Shanghai',
-  dashboard_time_range: '24h',
+  dashboard_time_range: '7d',
   dashboard_cards: DEFAULT_DASHBOARD_CARDS,
   privacy_redact_logs: true,
   notifications_enabled: true,
@@ -173,7 +173,7 @@ export const App: React.FC = () => {
               onChangeTimeRange={(range) => void handleUpdateSettings({ dashboard_time_range: range })}
               onToggleCard={handleToggleCard}
               onRefresh={() => void refreshAll()}
-              onSyncLocalAccounts={() => void handleSyncLocalAccounts()}
+              onSyncLocalAccounts={handleSyncLocalAccounts}
               onNavigate={setActiveModule}
             />
           )}
