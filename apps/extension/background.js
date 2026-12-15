@@ -1,7 +1,14 @@
-// Nexus AI Manifest V3 Background Service Worker
-// Communicates with the local Nexus Native Messaging Host only upon explicit user action.
-
 const NATIVE_HOST_NAME = 'ai.nexus.local_host';
+
+function callNative(payload, sendResponse) {
+  chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, payload, (response) => {
+    if (chrome.runtime.lastError) {
+      sendResponse({ ok: false, error: chrome.runtime.lastError.message });
+      return;
+    }
+    sendResponse({ ok: true, data: response });
+  });
+}
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) {
@@ -10,20 +17,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'NEXUS_PING') {
-    chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action: 'health' }, (response) => {
-      if (chrome.runtime.lastError) {
-        sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-        return;
-      }
-      sendResponse({ ok: true, data: response });
-    });
+    callNative({ action: 'health' }, sendResponse);
     return true;
   }
 
   if (message.type === 'NEXUS_REQUEST_PAIRING') {
     const browserName = navigator.userAgent.includes('Edg/') ? 'Edge' : 'Chrome';
-    chrome.runtime.sendNativeMessage(
-      NATIVE_HOST_NAME,
+    callNative(
       {
         action: 'request_pairing',
         payload: {
@@ -33,14 +33,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           extension_origin: `chrome-extension://${chrome.runtime.id}`,
         },
       },
-      (response) => {
-        if (chrome.runtime.lastError) {
-          sendResponse({ ok: false, error: chrome.runtime.lastError.message });
-          return;
-        }
-        sendResponse({ ok: true, data: response });
-      },
+      sendResponse,
     );
+    return true;
+  }
+
+  if (message.type === 'NEXUS_CLAIM_PAIRING') {
+    callNative({ action: 'claim_pairing', pairing_id: message.pairing_id }, sendResponse);
+    return true;
+  }
+
+  if (message.type === 'NEXUS_LIST_PROMPTS') {
+    callNative({ action: 'list_prompts' }, sendResponse);
+    return true;
+  }
+
+  if (message.type === 'NEXUS_RENDER_PROMPT') {
+    callNative({ action: 'render_prompt', prompt_id: message.prompt_id, values: message.values }, sendResponse);
     return true;
   }
 

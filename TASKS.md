@@ -30,7 +30,10 @@
 
 ## V0.4 — Intelligence Center
 
-- [ ] `[尚未实现]` Model Center 与 Prompt Center
+- [x] `[已实现]` Model Center（SQLite V4 `models_catalog` + `task_model_bindings`、8 大主流模型内置参数、自定义模型与单价管理并联动 `Usage` 估算、多模型横向对比、透明场景推荐引擎）
+- [x] `[已实现]` Prompt Center（SQLite V4 `prompts` + `prompt_versions` 只追加修订历史、编程/研究/学习/分析/写作五大内置模板、安全变量渲染且临时变量零落库、本地零外发规则优化与模型风格适配）
+- [x] `[已实现]` Chrome/Edge 浏览器扩展与 Native Host 升级（配对令牌 DPAPI 保管、仅读取已授权共享模板、变量填充预览并一键插入网页聊天输入框且不自动提交）
+- [x] `[已实现]` V0.4 自动化验收测试（15/15 全部通过）
 
 ## V0.5 — Workspace & Automation
 

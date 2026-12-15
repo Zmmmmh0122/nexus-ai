@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const PROTOCOL_VERSION = 1 as const;
-export const APP_VERSION = '0.3.0' as const;
+export const APP_VERSION = '0.4.0' as const;
 
 export const ImplementationStatusSchema = z.enum([
   'implemented',
@@ -84,6 +84,8 @@ export const EventTypeSchema = z.enum([
   'run.finished',
   'approval.requested',
   'approval.resolved',
+  'model.updated',
+  'prompt.updated',
   'notification.created',
 ]);
 export type EventType = z.infer<typeof EventTypeSchema>;
@@ -721,6 +723,138 @@ export const ApprovalRecordSchema = z.object({
 });
 export type ApprovalRecord = z.infer<typeof ApprovalRecordSchema>;
 
+// ===== V0.4 Model Center & Prompt Center Contracts =====
+
+export const ModelCategorySchema = z.enum([
+  'flagship',
+  'reasoning',
+  'coding',
+  'fast',
+  'multimodal',
+]);
+export type ModelCategory = z.infer<typeof ModelCategorySchema>;
+
+export const ModelTaskScenarioSchema = z.enum([
+  'coding',
+  'architecture',
+  'reasoning',
+  'research',
+  'writing',
+  'fast_qa',
+  'multimodal',
+]);
+export type ModelTaskScenario = z.infer<typeof ModelTaskScenarioSchema>;
+
+export const ModelCatalogRecordSchema = z.object({
+  id: z.string(),
+  provider: z.string(),
+  model_id: z.string(),
+  display_name: z.string(),
+  category: ModelCategorySchema,
+  context_window: z.number().int().positive(),
+  max_output_tokens: z.number().int().positive(),
+  supports_vision: z.boolean(),
+  supports_tools: z.boolean(),
+  supports_reasoning: z.boolean(),
+  input_per_1m: z.number().nonnegative(),
+  output_per_1m: z.number().nonnegative(),
+  cache_read_per_1m: z.number().nonnegative().nullable(),
+  currency: z.string(),
+  recommended_scenarios: z.array(ModelTaskScenarioSchema),
+  is_custom: z.boolean(),
+  notes: z.string().nullable(),
+  historical_requests: z.number().int().nonnegative(),
+  historical_tokens: z.number().int().nonnegative(),
+  provider_connected: z.boolean(),
+  updated_at: z.string(),
+});
+export type ModelCatalogRecord = z.infer<typeof ModelCatalogRecordSchema>;
+
+export const UpsertModelInputSchema = z.object({
+  id: z.string().optional(),
+  provider: z.string().min(1).max(50),
+  model_id: z.string().min(1).max(120),
+  display_name: z.string().min(1).max(120),
+  category: ModelCategorySchema.default('flagship'),
+  context_window: z.number().int().positive().default(128000),
+  max_output_tokens: z.number().int().positive().default(16384),
+  supports_vision: z.boolean().default(false),
+  supports_tools: z.boolean().default(true),
+  supports_reasoning: z.boolean().default(false),
+  input_per_1m: z.number().nonnegative(),
+  output_per_1m: z.number().nonnegative(),
+  cache_read_per_1m: z.number().nonnegative().nullable().default(null),
+  currency: z.string().default('USD'),
+  recommended_scenarios: z.array(ModelTaskScenarioSchema).default(['coding']),
+  notes: z.string().max(400).nullable().optional(),
+});
+export type UpsertModelInput = z.infer<typeof UpsertModelInputSchema>;
+
+export const PromptCategorySchema = z.enum([
+  'coding',
+  'research',
+  'learning',
+  'analysis',
+  'writing',
+  'custom',
+]);
+export type PromptCategory = z.infer<typeof PromptCategorySchema>;
+
+export const PromptVersionRecordSchema = z.object({
+  id: z.string(),
+  prompt_id: z.string(),
+  version: z.number().int().positive(),
+  content: z.string(),
+  variables: z.array(z.string()),
+  change_note: z.string().nullable(),
+  created_at: z.string(),
+});
+export type PromptVersionRecord = z.infer<typeof PromptVersionRecordSchema>;
+
+export const PromptRecordSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  category: PromptCategorySchema,
+  tags: z.array(z.string()),
+  shortcut: z.string().nullable(),
+  is_favorite: z.boolean(),
+  shared_with_extension: z.boolean(),
+  target_model_family: z.enum(['general', 'claude', 'gpt', 'gemini', 'reasoning']),
+  latest_version: z.number().int().positive(),
+  content: z.string(),
+  variables: z.array(z.string()),
+  usage_count: z.number().int().nonnegative(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type PromptRecord = z.infer<typeof PromptRecordSchema>;
+
+export const CreatePromptInputSchema = z.object({
+  title: z.string().min(1).max(140),
+  category: PromptCategorySchema.default('coding'),
+  tags: z.array(z.string()).default([]),
+  shortcut: z.string().max(40).nullable().optional(),
+  is_favorite: z.boolean().default(false),
+  shared_with_extension: z.boolean().default(true),
+  target_model_family: z.enum(['general', 'claude', 'gpt', 'gemini', 'reasoning']).default('general'),
+  content: z.string().min(1).max(20000),
+  change_note: z.string().max(200).nullable().optional(),
+});
+export type CreatePromptInput = z.infer<typeof CreatePromptInputSchema>;
+
+export const UpdatePromptInputSchema = z.object({
+  title: z.string().min(1).max(140).optional(),
+  category: PromptCategorySchema.optional(),
+  tags: z.array(z.string()).optional(),
+  shortcut: z.string().max(40).nullable().optional(),
+  is_favorite: z.boolean().optional(),
+  shared_with_extension: z.boolean().optional(),
+  target_model_family: z.enum(['general', 'claude', 'gpt', 'gemini', 'reasoning']).optional(),
+  content: z.string().min(1).max(20000).optional(),
+  change_note: z.string().max(200).nullable().optional(),
+});
+export type UpdatePromptInput = z.infer<typeof UpdatePromptInputSchema>;
+
 export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'kpi_summary', visible: true, order: 0 },
   { id: 'platform_status', visible: true, order: 1 },
@@ -750,15 +884,15 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
   },
   {
     id: 'models',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.4',
-    note: '模型目录、连接探测、价格版本与模型对比计划在 V0.4 交付。',
+    note: '跨平台模型目录、能力与价格版本管理、多模型横向对比及透明任务模型推荐已实现。',
   },
   {
     id: 'prompts',
-    status: 'not_implemented',
+    status: 'implemented',
     target_version: 'V0.4',
-    note: '提示词版本库、场景模板与扩展快捷插入计划在 V0.4 交付。',
+    note: '五大场景提示词模板、只追加版本历史、变量渲染、本地规则优化与扩展快捷共享已实现。',
   },
   {
     id: 'automations',

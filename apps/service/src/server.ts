@@ -9,13 +9,17 @@ import {
   CreateConnectionInputSchema,
   CreatePairingInputSchema,
   CreatePipelineInputSchema,
+  CreatePromptInputSchema,
   CreateQuotaSnapshotInputSchema,
   CreateTaskInputSchema,
   MODULE_STATUS_MATRIX,
+  ModelTaskScenarioSchema,
   PROTOCOL_VERSION,
   PairingDecisionInputSchema,
+  UpdatePromptInputSchema,
   UpdateSettingsInputSchema,
   UpdateTaskInputSchema,
+  UpsertModelInputSchema,
   UsageFactInputSchema,
   type ApiError,
   type ClientRecord,
@@ -34,7 +38,7 @@ import {
   type NexusPaths,
 } from '@nexus-ai/platform-windows';
 import { parseImportedUsageText, resolveAdapter } from '@nexus-ai/providers';
-import { NexusStorage } from '@nexus-ai/storage';
+import { NexusStorage, optimizePromptLocally, renderPromptVariables } from '@nexus-ai/storage';
 import { LocalEventBus } from './event-bus.js';
 import { NexusLogger } from './logger.js';
 
@@ -59,13 +63,16 @@ const DESKTOP_SCOPES = [
   'agents.manage',
   'tasks.read',
   'tasks.manage',
+  'models.read',
+  'models.manage',
+  'prompts.read',
+  'prompts.manage',
   'settings.read',
   'settings.write',
   'clients.manage',
   'logs.read',
   'backup.create',
   'events.subscribe',
-  'prompts.read',
 ];
 
 function isAllowedHost(hostHeader: string | undefined): boolean {
@@ -1264,6 +1271,221 @@ export class NexusService {
         }
         const taskId = url.searchParams.get('taskId') ?? undefined;
         this.sendJson(res, 200, { items: this.storage.listArtifacts(taskId) }, requestId);
+        return;
+      }
+
+      // ===== V0.4 Model Center & Prompt Center Endpoints =====
+
+      if (method === 'GET' && pathname === '/v1/models') {
+        if (!this.requireScope(client, 'models.read') && !this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing models.read scope', requestId);
+          return;
+        }
+        this.sendJson(
+          res,
+          200,
+          {
+            items: this.storage.listModelsCatalog(),
+            bindings: this.storage.getTaskModelBindings(),
+          },
+          requestId,
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/models') {
+        if (!this.requireScope(client, 'models.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing models.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = UpsertModelInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid model input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const { model, event } = this.storage.upsertModelCatalog(parsed.data);
+        this.eventBus.publish(event);
+        this.sendJson(res, 201, model, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/models/recommend') {
+        if (!this.requireScope(client, 'models.read') && !this.requireScope(client, 'usage.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing models.read scope', requestId);
+          return;
+        }
+        const scenarioRaw = url.searchParams.get('scenario') ?? 'coding';
+        const parsedScenario = ModelTaskScenarioSchema.safeParse(scenarioRaw);
+        if (!parsedScenario.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid scenario', requestId);
+          return;
+        }
+        const maxPriceParam = url.searchParams.get('maxInputPer1m');
+        const maxPrice = maxPriceParam ? Number(maxPriceParam) : undefined;
+        this.sendJson(
+          res,
+          200,
+          {
+            scenario: parsedScenario.data,
+            advisory_only: true,
+            items: this.storage.recommendModelsForScenario(parsedScenario.data, maxPrice),
+          },
+          requestId,
+        );
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/models/bindings') {
+        if (!this.requireScope(client, 'models.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing models.manage scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as { scenario?: string; model_catalog_id?: string };
+        const parsedScenario = ModelTaskScenarioSchema.safeParse(raw.scenario);
+        if (!parsedScenario.success || !raw.model_catalog_id) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid scenario or model_catalog_id', requestId);
+          return;
+        }
+        const bindings = this.storage.setTaskModelBinding(parsedScenario.data, raw.model_catalog_id);
+        this.sendJson(res, 200, { bindings }, requestId);
+        return;
+      }
+
+      const deleteModelMatch = pathname.match(/^\/v1\/models\/([^/]+)$/);
+      if (method === 'DELETE' && deleteModelMatch) {
+        if (!this.requireScope(client, 'models.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing models.manage scope', requestId);
+          return;
+        }
+        const ok = this.storage.deleteCustomModel(deleteModelMatch[1]!);
+        if (!ok) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Custom model not found (built-in models cannot be deleted)', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { deleted: true }, requestId);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/v1/prompts') {
+        if (!this.requireScope(client, 'prompts.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.read scope', requestId);
+          return;
+        }
+        // Server-enforced privacy: browser extensions ONLY receive explicitly shared prompts
+        const sharedOnly = client.kind === 'extension' || url.searchParams.get('shared_only') === 'true';
+        const category = url.searchParams.get('category') ?? undefined;
+        const query = url.searchParams.get('q') ?? undefined;
+        this.sendJson(res, 200, { items: this.storage.listPrompts({ sharedOnly, category, query }) }, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/prompts') {
+        if (!this.requireScope(client, 'prompts.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = CreatePromptInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid prompt input', requestId, false, {
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        const { prompt, event } = this.storage.createPrompt(parsed.data);
+        this.eventBus.publish(event);
+        this.sendJson(res, 201, prompt, requestId);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/v1/prompts/optimize') {
+        if (!this.requireScope(client, 'prompts.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.manage scope', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as {
+          draft?: string;
+          target_model_family?: 'general' | 'claude' | 'gpt' | 'gemini' | 'reasoning';
+        };
+        if (!raw.draft || !raw.draft.trim()) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'draft is required', requestId);
+          return;
+        }
+        const result = optimizePromptLocally(raw.draft, raw.target_model_family ?? 'general');
+        this.sendJson(res, 200, { ...result, mode: 'local_deterministic' }, requestId);
+        return;
+      }
+
+      const promptVersionsMatch = pathname.match(/^\/v1\/prompts\/([^/]+)\/versions$/);
+      if (method === 'GET' && promptVersionsMatch) {
+        if (!this.requireScope(client, 'prompts.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.read scope', requestId);
+          return;
+        }
+        const prompt = this.storage.getPrompt(promptVersionsMatch[1]!);
+        if (!prompt || (client.kind === 'extension' && !prompt.shared_with_extension)) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Prompt not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { items: this.storage.listPromptVersions(prompt.id) }, requestId);
+        return;
+      }
+
+      const promptRenderMatch = pathname.match(/^\/v1\/prompts\/([^/]+)\/render$/);
+      if (method === 'POST' && promptRenderMatch) {
+        if (!this.requireScope(client, 'prompts.read')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.read scope', requestId);
+          return;
+        }
+        const prompt = this.storage.getPrompt(promptRenderMatch[1]!);
+        if (!prompt || (client.kind === 'extension' && !prompt.shared_with_extension)) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Prompt not found', requestId);
+          return;
+        }
+        const raw = (await this.readJsonBody(req)) as { values?: Record<string, string> };
+        const rendered = renderPromptVariables(prompt.content, raw.values ?? {});
+        // Increment usage count ONLY; never persist sensitive user variable values!
+        this.storage.recordPromptUse(prompt.id);
+        this.sendJson(res, 200, { prompt_id: prompt.id, version: prompt.latest_version, rendered }, requestId);
+        return;
+      }
+
+      const patchPromptMatch = pathname.match(/^\/v1\/prompts\/([^/]+)$/);
+      if (method === 'PATCH' && patchPromptMatch) {
+        if (!this.requireScope(client, 'prompts.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.manage scope', requestId);
+          return;
+        }
+        const raw = await this.readJsonBody(req);
+        const parsed = UpdatePromptInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid prompt update', requestId);
+          return;
+        }
+        const updated = this.storage.updatePrompt(patchPromptMatch[1]!, parsed.data);
+        if (!updated) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Prompt not found', requestId);
+          return;
+        }
+        this.eventBus.publish(updated.event);
+        this.sendJson(res, 200, updated.prompt, requestId);
+        return;
+      }
+
+      if (method === 'DELETE' && patchPromptMatch) {
+        if (!this.requireScope(client, 'prompts.manage')) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Missing prompts.manage scope', requestId);
+          return;
+        }
+        const ok = this.storage.deletePrompt(patchPromptMatch[1]!);
+        if (!ok) {
+          this.sendError(res, 404, 'NOT_FOUND', 'Prompt not found', requestId);
+          return;
+        }
+        this.sendJson(res, 200, { deleted: true }, requestId);
         return;
       }
 

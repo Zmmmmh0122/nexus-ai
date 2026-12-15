@@ -10,7 +10,7 @@
       }
       body {
         margin: 0;
-        width: 340px;
+        width: 360px;
         background: #080a0f;
         color: #f1f5f9;
         font-family: "Inter", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -21,7 +21,7 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
       .brand {
         display: flex;
@@ -73,11 +73,24 @@
         line-height: 1.5;
         margin-top: 6px;
       }
+      select,
+      input,
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        background: #141925;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #f1f5f9;
+        border-radius: 8px;
+        padding: 7px 9px;
+        font-size: 11px;
+        margin-top: 6px;
+      }
       button {
         width: 100%;
         border: 0;
         border-radius: 10px;
-        padding: 9px 12px;
+        padding: 8px 12px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
@@ -87,6 +100,9 @@
       }
       button:hover {
         background: #4f46e5;
+      }
+      button.secondary {
+        background: #10b981;
       }
       .code {
         font-family: Consolas, monospace;
@@ -104,30 +120,32 @@
         <div class="logo">N</div>
         <div>
           <div class="title">Nexus AI · 智枢</div>
-          <div class="sub">Local-First Companion</div>
+          <div class="sub">Local-First Prompt Companion</div>
         </div>
       </div>
-      <span class="badge">V0.1</span>
+      <span class="badge">V0.4</span>
     </div>
 
     <div class="card">
       <div class="row">
-        <span>本地服务连接</span>
+        <span>本地服务状态</span>
         <span id="status" class="badge">检测中...</span>
       </div>
-      <div class="muted" id="status-detail">
-        仅在用户主动触发时通过 Native Messaging 与本地服务通信，不读取 Cookie 或密码。
-      </div>
+      <div class="muted" id="status-detail">正在检查 Native Messaging 桥...</div>
       <button id="pair-btn" type="button">发起桌面端配对</button>
       <div id="pair-code" class="code" style="display: none"></div>
+      <button id="claim-btn" type="button" style="display: none">已在桌面批准，完成绑定</button>
     </div>
 
-    <div class="card">
+    <div class="card" id="prompt-section" style="display: none">
       <div class="row">
-        <span>提示词快捷插入</span>
-        <span class="badge">V0.4</span>
+        <span>共享提示词快捷插入</span>
+        <span class="badge">不自动发送</span>
       </div>
-      <div class="muted">将在 V0.4 接入桌面端共享提示词库，支持在已授权页面一键预览并插入。</div>
+      <select id="prompt-select"></select>
+      <div id="vars-box"></div>
+      <textarea id="preview-box" rows="4" readonly placeholder="预览文本..."></textarea>
+      <button id="insert-btn" class="secondary" type="button">插入当前网页输入框</button>
     </div>
 
     <script src="popup.js"></script>

@@ -2,6 +2,17 @@
 
 所有值得注意的变更均记录在此文件中。仅记录已真实交付并验证的功能。
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- 新增 `@nexus-ai/storage` V4 数据库迁移（`models_catalog`、`task_model_bindings`、`prompts`、`prompt_versions`）：
+  - 内置 Claude 4 / GPT-4.1 / o3 / Gemini 2.5 / DeepSeek V3 & R1 等模型参数目录，支持自定义模型与单价修订，自动同步 `price_versions` 供 `Usage` 估算联动。
+  - 内置编程、研究、学习、分析、写作五大场景提示词模板，采用只追加版本修订机制（支持历史版本对比与恢复为新版）。
+  - 实现安全变量渲染（仅替换声明占位符，临时填入的敏感变量绝不落库）及本地零外发规则优化器（支持 Claude XML、o3/R1 推理契约等模型适配）。
+- 上线桌面端 **Models（模型中心）** 与 **Prompts（提示词库）** 两大完整交互模块。
+- 升级 Chrome/Edge 扩展（`apps/extension` v0.4.0）与 Native Host（`apps/native-host`）：服务端强制隔离未共享模板，支持在弹窗中选择已共享模板、填写变量预览并一键插入当前网页输入框（不自动提交）。
+- 新增 `tests/v0_4_intelligence_center.test.ts`（累计 15/15 自动化测试全部通过）。
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

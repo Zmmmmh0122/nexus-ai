@@ -1,9 +1,7 @@
-import { readDiscovery, resolveNexusPaths } from '@nexus-ai/platform-windows';
+import { WindowsCredentialVault, readDiscovery, resolveNexusPaths } from '@nexus-ai/platform-windows';
 
-/**
- * Chrome / Edge Native Messaging Host (length-prefixed JSON over stdin/stdout).
- * Allows only a strict allowlist of actions and forwards them to the local 127.0.0.1 Nexus service.
- */
+const EXTENSION_TOKEN_REF = 'native_host_extension_token';
+
 function writeNativeMessage(obj: unknown): void {
   const payload = Buffer.from(JSON.stringify(obj), 'utf8');
   const header = Buffer.alloc(4);
@@ -11,15 +9,23 @@ function writeNativeMessage(obj: unknown): void {
   process.stdout.write(Buffer.concat([header, payload]));
 }
 
-async function handleMessage(msg: { action?: string; payload?: unknown }): Promise<unknown> {
+async function handleMessage(msg: {
+  action?: string;
+  pairing_id?: string;
+  prompt_id?: string;
+  values?: Record<string, string>;
+  payload?: unknown;
+}): Promise<unknown> {
   const paths = resolveNexusPaths();
+  const vault = new WindowsCredentialVault(paths.vault);
   const discovery = readDiscovery(paths.discoveryFile);
   const port = discovery?.port ?? 47821;
   const baseUrl = `http://127.0.0.1:${port}`;
 
   if (msg.action === 'health') {
     const res = await fetch(`${baseUrl}/v1/health`);
-    return res.json();
+    const health = (await res.json()) as Record<string, unknown>;
+    return { ...health, paired: Boolean(vault.getSecret(EXTENSION_TOKEN_REF)) };
   }
 
   if (msg.action === 'request_pairing') {
@@ -27,6 +33,44 @@ async function handleMessage(msg: { action?: string; payload?: unknown }): Promi
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(msg.payload ?? {}),
+    });
+    return res.json();
+  }
+
+  if (msg.action === 'claim_pairing' && msg.pairing_id) {
+    const res = await fetch(`${baseUrl}/v1/pairing/${encodeURIComponent(msg.pairing_id)}/claim`);
+    const data = (await res.json()) as { status?: string; token?: string; client_id?: string };
+    if (data.status === 'approved' && data.token) {
+      vault.setSecret(EXTENSION_TOKEN_REF, data.token);
+      return { status: 'approved', client_id: data.client_id };
+    }
+    return data;
+  }
+
+  const token = vault.getSecret(EXTENSION_TOKEN_REF);
+  if (!token) {
+    return { error: 'NOT_PAIRED' };
+  }
+
+  if (msg.action === 'list_prompts') {
+    const res = await fetch(`${baseUrl}/v1/prompts?shared_only=true`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.status === 401) {
+      vault.deleteSecret(EXTENSION_TOKEN_REF);
+      return { error: 'PAIRING_REVOKED' };
+    }
+    return res.json();
+  }
+
+  if (msg.action === 'render_prompt' && msg.prompt_id) {
+    const res = await fetch(`${baseUrl}/v1/prompts/${encodeURIComponent(msg.prompt_id)}/render`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ values: msg.values ?? {} }),
     });
     return res.json();
   }
@@ -44,7 +88,13 @@ process.stdin.on('data', (chunk: Buffer) => {
     const body = buffer.subarray(4, 4 + len).toString('utf8');
     buffer = buffer.subarray(4 + len);
     try {
-      const parsed = JSON.parse(body) as { action?: string; payload?: unknown };
+      const parsed = JSON.parse(body) as {
+        action?: string;
+        pairing_id?: string;
+        prompt_id?: string;
+        values?: Record<string, string>;
+        payload?: unknown;
+      };
       void handleMessage(parsed)
         .then((result) => writeNativeMessage(result))
         .catch((err) => writeNativeMessage({ error: err instanceof Error ? err.message : 'BRIDGE_ERROR' }));

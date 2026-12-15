@@ -12,6 +12,8 @@ import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { UsageView } from './components/UsageView';
 import { AgentsView } from './components/AgentsView';
+import { ModelsView } from './components/ModelsView';
+import { PromptsView } from './components/PromptsView';
 import { SettingsView } from './components/SettingsView';
 import { RoadmapModuleView } from './components/RoadmapModuleView';
 
@@ -138,7 +140,7 @@ export const App: React.FC = () => {
             <span className="capitalize text-[var(--nx-text)]">{activeModule}</span>
           </div>
           <div className="mr-28 hidden items-center gap-2 text-[11px] text-[var(--nx-text-muted)] sm:flex">
-            <span className="nx-mono">V0.3 Agent Management</span>
+            <span className="nx-mono">V0.4 Intelligence Center</span>
           </div>
         </header>
 
@@ -175,6 +177,14 @@ export const App: React.FC = () => {
             />
           )}
 
+          {activeModule === 'models' && (
+            <ModelsView locale={settings.locale} onToast={showToast} />
+          )}
+
+          {activeModule === 'prompts' && (
+            <PromptsView locale={settings.locale} onToast={showToast} />
+          )}
+
           {activeModule === 'settings' && (
             <SettingsView
               settings={settings}
@@ -187,6 +197,8 @@ export const App: React.FC = () => {
           {activeModule !== 'overview' &&
             activeModule !== 'usage' &&
             activeModule !== 'agents' &&
+            activeModule !== 'models' &&
+            activeModule !== 'prompts' &&
             activeModule !== 'settings' && <RoadmapModuleView moduleId={activeModule} locale={settings.locale} />}
         </main>
       </div>

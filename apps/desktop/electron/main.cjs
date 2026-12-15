@@ -246,6 +246,87 @@ function registerIpcHandlers() {
       serviceFetch(`/v1/artifacts${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
     ),
   );
+
+  // V0.4 Model Center & Prompt Center IPC
+  ipcMain.handle('nexus:models:list', guard(() => serviceFetch('/v1/models')));
+  ipcMain.handle(
+    'nexus:models:upsert',
+    guard((payload) => serviceFetch('/v1/models', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:models:delete',
+    guard((id) => serviceFetch(`/v1/models/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  ipcMain.handle(
+    'nexus:models:recommend',
+    guard((scenario, maxInputPer1m) =>
+      serviceFetch(
+        `/v1/models/recommend?scenario=${encodeURIComponent(scenario || 'coding')}${
+          maxInputPer1m ? `&maxInputPer1m=${encodeURIComponent(maxInputPer1m)}` : ''
+        }`,
+      ),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:models:bind',
+    guard((scenario, modelCatalogId) =>
+      serviceFetch('/v1/models/bindings', {
+        method: 'POST',
+        body: JSON.stringify({ scenario, model_catalog_id: modelCatalogId }),
+      }),
+    ),
+  );
+
+  ipcMain.handle(
+    'nexus:prompts:list',
+    guard((params = {}) => {
+      const qs = new URLSearchParams();
+      if (params.category) qs.set('category', params.category);
+      if (params.q) qs.set('q', params.q);
+      if (params.sharedOnly) qs.set('shared_only', 'true');
+      const s = qs.toString();
+      return serviceFetch(`/v1/prompts${s ? `?${s}` : ''}`);
+    }),
+  );
+  ipcMain.handle(
+    'nexus:prompts:versions',
+    guard((id) => serviceFetch(`/v1/prompts/${encodeURIComponent(id)}/versions`)),
+  );
+  ipcMain.handle(
+    'nexus:prompts:create',
+    guard((payload) => serviceFetch('/v1/prompts', { method: 'POST', body: JSON.stringify(payload) })),
+  );
+  ipcMain.handle(
+    'nexus:prompts:update',
+    guard((id, payload) =>
+      serviceFetch(`/v1/prompts/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:prompts:delete',
+    guard((id) => serviceFetch(`/v1/prompts/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  ipcMain.handle(
+    'nexus:prompts:render',
+    guard((id, values) =>
+      serviceFetch(`/v1/prompts/${encodeURIComponent(id)}/render`, {
+        method: 'POST',
+        body: JSON.stringify({ values }),
+      }),
+    ),
+  );
+  ipcMain.handle(
+    'nexus:prompts:optimize',
+    guard((draft, targetModelFamily) =>
+      serviceFetch('/v1/prompts/optimize', {
+        method: 'POST',
+        body: JSON.stringify({ draft, target_model_family: targetModelFamily }),
+      }),
+    ),
+  );
 }
 
 function createWindow() {

@@ -16,13 +16,20 @@ import {
   type ConnectionCapabilities,
   type ConnectionRecord,
   type CreateChargeInput,
+  type CreatePromptInput,
   type CreateQuotaSnapshotInput,
   type CurrencyCostSummary,
   type EventEnvelope,
   type EventType,
   type Measurement,
+  type ModelCatalogRecord,
+  type ModelCategory,
+  type ModelTaskScenario,
   type PairingRequestRecord,
   type PriceVersion,
+  type PromptCategory,
+  type PromptRecord,
+  type PromptVersionRecord,
   type ProviderId,
   type QuotaSnapshotRecord,
   type RunLogChunk,
@@ -34,12 +41,14 @@ import {
   type TaskStatus,
   type TimeRange,
   type TokenSemantics,
+  type UpdatePromptInput,
   type UpdateSettingsInput,
+  type UpsertModelInput,
   type UsageFactInput,
   type UsageSummary,
 } from '@nexus-ai/contracts';
 
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
 
 interface Migration {
   version: number;
@@ -361,6 +370,67 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals (task_id, status);
     `,
   },
+  {
+    version: 4,
+    name: 'v0_4_intelligence_center',
+    sql: `
+      CREATE TABLE IF NOT EXISTS models_catalog (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        context_window INTEGER NOT NULL,
+        max_output_tokens INTEGER NOT NULL,
+        supports_vision INTEGER NOT NULL DEFAULT 0,
+        supports_tools INTEGER NOT NULL DEFAULT 1,
+        supports_reasoning INTEGER NOT NULL DEFAULT 0,
+        input_per_1m REAL NOT NULL,
+        output_per_1m REAL NOT NULL,
+        cache_read_per_1m REAL,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        recommended_scenarios_json TEXT NOT NULL,
+        is_custom INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (provider, model_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS task_model_bindings (
+        scenario TEXT PRIMARY KEY,
+        model_catalog_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS prompts (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        shortcut TEXT,
+        is_favorite INTEGER NOT NULL DEFAULT 0,
+        shared_with_extension INTEGER NOT NULL DEFAULT 1,
+        target_model_family TEXT NOT NULL DEFAULT 'general',
+        latest_version INTEGER NOT NULL DEFAULT 1,
+        usage_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS prompt_versions (
+        id TEXT PRIMARY KEY,
+        prompt_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        variables_json TEXT NOT NULL,
+        change_note TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (prompt_id, version)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_prompt_versions_lookup ON prompt_versions (prompt_id, version DESC);
+    `,
+  },
 ];
 
 const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
@@ -379,6 +449,51 @@ const DEFAULT_PRICES: Array<Omit<PriceVersion, 'id'>> = [
 
 export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+export function extractPromptVariables(content: string): string[] {
+  const found = new Set<string>();
+  const regex = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(content)) !== null) {
+    if (match[1]) found.add(match[1]);
+  }
+  return Array.from(found);
+}
+
+export function renderPromptVariables(content: string, values: Record<string, string>): string {
+  return content.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_full, key: string) => {
+    return Object.prototype.hasOwnProperty.call(values, key) ? values[key]! : `{{${key}}}`;
+  });
+}
+
+export function optimizePromptLocally(
+  draft: string,
+  targetFamily: 'general' | 'claude' | 'gpt' | 'gemini' | 'reasoning',
+): { optimized: string; improvements: string[] } {
+  const trimmed = draft.trim();
+  const existingVars = extractPromptVariables(trimmed);
+  const improvements: string[] = [];
+
+  let body = trimmed;
+  if (existingVars.length === 0) {
+    body += '\n\n输入上下文：\n{{input_context}}';
+    improvements.push('自动补充了显式变量插槽 {{input_context}}，便于复用与安全注入');
+  }
+
+  let optimized = body;
+  if (targetFamily === 'claude') {
+    optimized = `<role>\n你是一名严谨的资深技术专家，仅依据提供的事实与约束作答。\n</role>\n\n<task>\n${body}\n</task>\n\n<output_contract>\n1. 先给出结论摘要，再列出分步依据。\n2. 证据不足之处明确标注「未知」，禁止猜测。\n</output_contract>`;
+    improvements.push('采用 Claude 偏好的 XML 结构标签 (<role> / <task> / <output_contract>) 强化指令边界');
+  } else if (targetFamily === 'reasoning') {
+    optimized = `### 目标任务\n${body}\n\n### 推理与验收约束\n- 请验证所有边界条件与反例。\n- 区分「确定事实」与「推导假设」。\n- 最终输出使用清晰的 Markdown 小节与核查清单。`;
+    improvements.push('针对推理模型 (o3 / DeepSeek-R1) 精简了冗余角色铺垫，强化边界条件与验收约束');
+  } else {
+    optimized = `## 角色与目标\n请高质量完成以下任务，保持结构清晰、结论可验证：\n\n## 任务详情\n${body}\n\n## 输出格式要求\n- 使用结构化 Markdown 标题与要点列表。\n- 明确列出关键假设、具体方案与下一步可执行项。`;
+    improvements.push('补全了清晰的目标边界与结构化 Markdown 输出契约');
+  }
+
+  return { optimized, improvements };
 }
 
 export function computeOperationDigest(params: {
@@ -454,6 +569,8 @@ export class NexusStorage {
     this.dataGeneration = this.ensureMeta('data_generation', `gen_${crypto.randomBytes(8).toString('hex')}`);
     this.ensureDefaultSettings();
     this.ensureDefaultPrices();
+    this.ensureDefaultModelsCatalog();
+    this.ensureDefaultPrompts();
   }
 
   private runMigrations(): void {
@@ -529,6 +646,276 @@ export class NexusStorage {
         p.effective_from,
         p.source_label,
       );
+    }
+  }
+
+  private ensureDefaultModelsCatalog(): void {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM models_catalog').get() as { c: number };
+    if (row.c > 0) return;
+
+    const seeds: Array<{
+      id: string;
+      provider: string;
+      model_id: string;
+      display_name: string;
+      category: ModelCategory;
+      ctx: number;
+      maxOut: number;
+      vision: number;
+      tools: number;
+      reasoning: number;
+      inPrice: number;
+      outPrice: number;
+      cachePrice: number | null;
+      scenarios: ModelTaskScenario[];
+      notes: string;
+    }> = [
+      {
+        id: 'mdl_claude_sonnet_4',
+        provider: 'anthropic',
+        model_id: 'claude-sonnet-4',
+        display_name: 'Claude Sonnet 4',
+        category: 'coding',
+        ctx: 200000,
+        maxOut: 64000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 3.0,
+        outPrice: 15.0,
+        cachePrice: 0.3,
+        scenarios: ['coding', 'architecture', 'writing'],
+        notes: '主力代码工程与长上下文智能体协作首选。',
+      },
+      {
+        id: 'mdl_claude_opus_4',
+        provider: 'anthropic',
+        model_id: 'claude-opus-4',
+        display_name: 'Claude Opus 4',
+        category: 'flagship',
+        ctx: 200000,
+        maxOut: 32000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 15.0,
+        outPrice: 75.0,
+        cachePrice: 1.5,
+        scenarios: ['architecture', 'reasoning', 'research'],
+        notes: '复杂架构设计、深度重构与高难度推理旗舰。',
+      },
+      {
+        id: 'mdl_gpt_4_1',
+        provider: 'openai',
+        model_id: 'gpt-4.1',
+        display_name: 'GPT-4.1',
+        category: 'coding',
+        ctx: 1000000,
+        maxOut: 32768,
+        vision: 1,
+        tools: 1,
+        reasoning: 0,
+        inPrice: 2.0,
+        outPrice: 8.0,
+        cachePrice: 0.5,
+        scenarios: ['coding', 'research', 'multimodal'],
+        notes: '1M 超长上下文与精准指令遵循。',
+      },
+      {
+        id: 'mdl_openai_o3',
+        provider: 'openai',
+        model_id: 'o3',
+        display_name: 'OpenAI o3',
+        category: 'reasoning',
+        ctx: 200000,
+        maxOut: 100000,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 2.0,
+        outPrice: 8.0,
+        cachePrice: 0.5,
+        scenarios: ['reasoning', 'architecture', 'research'],
+        notes: '高强度算法、数学与多步逻辑验证。',
+      },
+      {
+        id: 'mdl_gemini_2_5_pro',
+        provider: 'google',
+        model_id: 'gemini-2.5-pro',
+        display_name: 'Gemini 2.5 Pro',
+        category: 'multimodal',
+        ctx: 1000000,
+        maxOut: 65536,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 1.25,
+        outPrice: 10.0,
+        cachePrice: 0.31,
+        scenarios: ['research', 'multimodal', 'coding', 'architecture'],
+        notes: '百万上下文全模态分析与高性价比主力推理。',
+      },
+      {
+        id: 'mdl_gemini_2_5_flash',
+        provider: 'google',
+        model_id: 'gemini-2.5-flash',
+        display_name: 'Gemini 2.5 Flash',
+        category: 'fast',
+        ctx: 1000000,
+        maxOut: 65536,
+        vision: 1,
+        tools: 1,
+        reasoning: 1,
+        inPrice: 0.15,
+        outPrice: 0.6,
+        cachePrice: 0.0375,
+        scenarios: ['fast_qa', 'multimodal', 'writing'],
+        notes: '低延迟高频问答、批处理与轻量级工具调用。',
+      },
+      {
+        id: 'mdl_deepseek_chat',
+        provider: 'deepseek',
+        model_id: 'deepseek-chat',
+        display_name: 'DeepSeek V3',
+        category: 'fast',
+        ctx: 64000,
+        maxOut: 8192,
+        vision: 0,
+        tools: 1,
+        reasoning: 0,
+        inPrice: 0.27,
+        outPrice: 1.1,
+        cachePrice: 0.07,
+        scenarios: ['coding', 'writing', 'fast_qa'],
+        notes: '极高性价比的中英文日常编码与文本生成。',
+      },
+      {
+        id: 'mdl_deepseek_reasoner',
+        provider: 'deepseek',
+        model_id: 'deepseek-reasoner',
+        display_name: 'DeepSeek R1',
+        category: 'reasoning',
+        ctx: 64000,
+        maxOut: 8192,
+        vision: 0,
+        tools: 0,
+        reasoning: 1,
+        inPrice: 0.55,
+        outPrice: 2.19,
+        cachePrice: 0.14,
+        scenarios: ['reasoning', 'architecture'],
+        notes: '透明思维链深度推理与方案推演。',
+      },
+    ];
+
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT INTO models_catalog (
+        id, provider, model_id, display_name, category, context_window, max_output_tokens,
+        supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
+        cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, 0, ?, ?)`,
+    );
+
+    for (const s of seeds) {
+      stmt.run(
+        s.id,
+        s.provider,
+        s.model_id,
+        s.display_name,
+        s.category,
+        s.ctx,
+        s.maxOut,
+        s.vision,
+        s.tools,
+        s.reasoning,
+        s.inPrice,
+        s.outPrice,
+        s.cachePrice,
+        JSON.stringify(s.scenarios),
+        s.notes,
+        now,
+      );
+    }
+  }
+
+  private ensureDefaultPrompts(): void {
+    const row = this.db.prepare('SELECT COUNT(*) as c FROM prompts').get() as { c: number };
+    if (row.c > 0) return;
+
+    const seeds: Array<{
+      id: string;
+      title: string;
+      category: PromptCategory;
+      tags: string[];
+      shortcut: string;
+      family: 'general' | 'claude' | 'gpt' | 'gemini' | 'reasoning';
+      content: string;
+    }> = [
+      {
+        id: 'prm_code_review',
+        title: '深度代码审查与安全边界核查',
+        category: 'coding',
+        tags: ['code-review', 'security', 'typescript'],
+        shortcut: '/review',
+        family: 'claude',
+        content: `<role>\n你是一名首席软件工程师与安全审计员。\n</role>\n\n<task>\n请审查以下 {{language}} 代码变更，重点关注：\n1. 权限与输入校验漏洞\n2. 并发竞态与错误处理遗漏\n3. 可维护性与边界条件\n\n代码内容：\n{{code_diff}}\n</task>\n\n<output_contract>\n按「严重问题 / 建议改进 / 验证测试点」三节输出，每项引用具体代码位置。\n</output_contract>`,
+      },
+      {
+        id: 'prm_tech_research',
+        title: '多源技术调研与证据对比综述',
+        category: 'research',
+        tags: ['research', 'comparison'],
+        shortcut: '/research',
+        family: 'gemini',
+        content: `请针对主题「{{topic}}」进行系统性技术调研（应用场景：{{use_case}}）。\n\n要求：\n1. 对比至少 3 种主流方案的核心原理、生态成熟度与维护成本。\n2. 明确区分「已证实的官方特性」与「推断/待验证项」。\n3. 给出基于 {{use_case}} 的选型建议矩阵。`,
+      },
+      {
+        id: 'prm_feynman_learn',
+        title: '费曼渐进式概念拆解与自测',
+        category: 'learning',
+        tags: ['learning', 'mental-model'],
+        shortcut: '/learn',
+        family: 'general',
+        content: `我想深入掌握「{{concept}}」（我当前的背景：{{background}}）。\n\n请按以下四步讲解：\n1. 一句话直觉类比（避免堆砌术语）\n2. 核心机制与底层不变量拆解\n3. 最常见的 3 个理解误区\n4. 出 2 道贴近实战的思考题检验我的理解（先不要给答案）。`,
+      },
+      {
+        id: 'prm_adr_analysis',
+        title: '架构决策分析 (ADR) 与权衡推演',
+        category: 'analysis',
+        tags: ['architecture', 'adr', 'tradeoffs'],
+        shortcut: '/adr',
+        family: 'reasoning',
+        content: `我们需要在项目中就「{{decision_topic}}」做出技术决策。\n当前约束条件：{{constraints}}\n\n请按 ADR 规范输出：\n- 背景与核心矛盾\n- 备选方案 A / B / C 的收益、代价与失效边界\n- 推荐方案及未来触发复议的量化条件。`,
+      },
+      {
+        id: 'prm_release_doc',
+        title: '高信息密度技术文档与发布说明撰写',
+        category: 'writing',
+        tags: ['documentation', 'changelog'],
+        shortcut: '/doc',
+        family: 'gpt',
+        content: `请将以下开发变更草稿整理为面向{{audience}}的专业文档：\n\n原始草稿：\n{{raw_notes}}\n\n写作规范：\n- 删除空洞修饰词，保持客观、准确、高信息密度\n- 区分「新增能力」「行为变更」与「已知限制」\n- 附带可直接复制的快速验证示例。`,
+      },
+    ];
+
+    const now = new Date().toISOString();
+    const pStmt = this.db.prepare(
+      `INSERT INTO prompts (
+        id, title, category, tags_json, shortcut, is_favorite,
+        shared_with_extension, target_model_family, latest_version, usage_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 1, 1, ?, 1, 0, ?, ?)`,
+    );
+    const vStmt = this.db.prepare(
+      `INSERT INTO prompt_versions (
+        id, prompt_id, version, content, variables_json, change_note, created_at
+      ) VALUES (?, ?, 1, ?, ?, '内置初始模板', ?)`,
+    );
+
+    for (const s of seeds) {
+      const vars = extractPromptVariables(s.content);
+      pStmt.run(s.id, s.title, s.category, JSON.stringify(s.tags), s.shortcut, s.family, now, now);
+      vStmt.run(`prv_${crypto.randomBytes(5).toString('hex')}`, s.id, s.content, JSON.stringify(vars), now);
     }
   }
 
@@ -2758,6 +3145,442 @@ export class NexusStorage {
       .prepare(`SELECT COUNT(*) as c FROM tasks WHERE status = 'succeeded' AND updated_at >= ?`)
       .get(since) as { c: number };
     return row.c;
+  }
+
+  // ===== V0.4 Model Center & Prompt Center =====
+
+  public listModelsCatalog(): ModelCatalogRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM models_catalog ORDER BY provider ASC, input_per_1m DESC')
+      .all() as Array<{
+      id: string;
+      provider: string;
+      model_id: string;
+      display_name: string;
+      category: ModelCategory;
+      context_window: number;
+      max_output_tokens: number;
+      supports_vision: number;
+      supports_tools: number;
+      supports_reasoning: number;
+      input_per_1m: number;
+      output_per_1m: number;
+      cache_read_per_1m: number | null;
+      currency: string;
+      recommended_scenarios_json: string;
+      is_custom: number;
+      notes: string | null;
+      updated_at: string;
+    }>;
+
+    const connectedProviders = new Set(
+      (
+        this.db
+          .prepare(`SELECT DISTINCT provider FROM connections WHERE status = 'connected'`)
+          .all() as Array<{ provider: string }>
+      ).map((r) => r.provider),
+    );
+
+    const usageStats = this.db
+      .prepare(
+        `SELECT provider, model, COUNT(*) as reqs,
+                COALESCE(SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)), 0) as toks
+         FROM usage_facts
+         GROUP BY provider, model`,
+      )
+      .all() as Array<{ provider: string; model: string; reqs: number; toks: number }>;
+
+    return rows.map((r) => {
+      const matchedUsage = usageStats.filter(
+        (u) => u.provider === r.provider && u.model.toLowerCase().startsWith(r.model_id.toLowerCase()),
+      );
+      const reqs = matchedUsage.reduce((acc, u) => acc + u.reqs, 0);
+      const toks = matchedUsage.reduce((acc, u) => acc + u.toks, 0);
+
+      return {
+        id: r.id,
+        provider: r.provider,
+        model_id: r.model_id,
+        display_name: r.display_name,
+        category: r.category,
+        context_window: r.context_window,
+        max_output_tokens: r.max_output_tokens,
+        supports_vision: Boolean(r.supports_vision),
+        supports_tools: Boolean(r.supports_tools),
+        supports_reasoning: Boolean(r.supports_reasoning),
+        input_per_1m: r.input_per_1m,
+        output_per_1m: r.output_per_1m,
+        cache_read_per_1m: r.cache_read_per_1m,
+        currency: r.currency,
+        recommended_scenarios: JSON.parse(r.recommended_scenarios_json) as ModelTaskScenario[],
+        is_custom: Boolean(r.is_custom),
+        notes: r.notes,
+        historical_requests: reqs,
+        historical_tokens: toks,
+        provider_connected: connectedProviders.has(r.provider),
+        updated_at: r.updated_at,
+      };
+    });
+  }
+
+  public upsertModelCatalog(input: UpsertModelInput): { model: ModelCatalogRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const now = new Date().toISOString();
+      const existing = input.id
+        ? (this.db.prepare('SELECT id, is_custom FROM models_catalog WHERE id = ?').get(input.id) as
+            | { id: string; is_custom: number }
+            | undefined)
+        : (this.db
+            .prepare('SELECT id, is_custom FROM models_catalog WHERE provider = ? AND model_id = ?')
+            .get(input.provider, input.model_id) as { id: string; is_custom: number } | undefined);
+
+      const id = existing?.id ?? input.id ?? `mdl_${crypto.randomBytes(5).toString('hex')}`;
+
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE models_catalog
+             SET provider = ?, model_id = ?, display_name = ?, category = ?,
+                 context_window = ?, max_output_tokens = ?, supports_vision = ?,
+                 supports_tools = ?, supports_reasoning = ?, input_per_1m = ?,
+                 output_per_1m = ?, cache_read_per_1m = ?, currency = ?,
+                 recommended_scenarios_json = ?, notes = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            input.provider,
+            input.model_id,
+            input.display_name,
+            input.category,
+            input.context_window,
+            input.max_output_tokens,
+            input.supports_vision ? 1 : 0,
+            input.supports_tools ? 1 : 0,
+            input.supports_reasoning ? 1 : 0,
+            input.input_per_1m,
+            input.output_per_1m,
+            input.cache_read_per_1m ?? null,
+            input.currency,
+            JSON.stringify(input.recommended_scenarios),
+            input.notes ?? null,
+            now,
+            id,
+          );
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO models_catalog (
+              id, provider, model_id, display_name, category, context_window, max_output_tokens,
+              supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
+              cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          )
+          .run(
+            id,
+            input.provider,
+            input.model_id,
+            input.display_name,
+            input.category,
+            input.context_window,
+            input.max_output_tokens,
+            input.supports_vision ? 1 : 0,
+            input.supports_tools ? 1 : 0,
+            input.supports_reasoning ? 1 : 0,
+            input.input_per_1m,
+            input.output_per_1m,
+            input.cache_read_per_1m ?? null,
+            input.currency,
+            JSON.stringify(input.recommended_scenarios),
+            input.notes ?? null,
+            now,
+          );
+      }
+
+      // Sync price_versions so Usage cost estimates immediately reflect updated model prices
+      this.db
+        .prepare(
+          `INSERT INTO price_versions (
+            id, provider, model, currency, input_per_1m, output_per_1m, cache_read_per_1m, effective_from, source_label
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Model Center Updated Price')`,
+        )
+        .run(
+          `prc_${crypto.randomBytes(5).toString('hex')}`,
+          input.provider,
+          input.model_id,
+          input.currency,
+          input.input_per_1m,
+          input.output_per_1m,
+          input.cache_read_per_1m ?? null,
+          now,
+        );
+
+      const event = this.appendEvent({
+        type: 'model.updated',
+        subject: { type: 'model', id },
+        payload: { provider: input.provider, model_id: input.model_id },
+      });
+
+      const model = this.listModelsCatalog().find((m) => m.id === id)!;
+      return { model, event };
+    });
+  }
+
+  public deleteCustomModel(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM models_catalog WHERE id = ? AND is_custom = 1').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  public getTaskModelBindings(): Record<string, string> {
+    const rows = this.db
+      .prepare('SELECT scenario, model_catalog_id FROM task_model_bindings')
+      .all() as Array<{ scenario: string; model_catalog_id: string }>;
+    const out: Record<string, string> = {};
+    for (const r of rows) out[r.scenario] = r.model_catalog_id;
+    return out;
+  }
+
+  public setTaskModelBinding(scenario: ModelTaskScenario, modelCatalogId: string): Record<string, string> {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO task_model_bindings (scenario, model_catalog_id, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(scenario) DO UPDATE SET model_catalog_id = excluded.model_catalog_id, updated_at = excluded.updated_at`,
+      )
+      .run(scenario, modelCatalogId, now);
+    return this.getTaskModelBindings();
+  }
+
+  public recommendModelsForScenario(
+    scenario: ModelTaskScenario,
+    maxInputPer1m?: number,
+  ): Array<{ model: ModelCatalogRecord; reason: string }> {
+    let candidates = this.listModelsCatalog().filter((m) => m.recommended_scenarios.includes(scenario));
+    if (maxInputPer1m !== undefined && Number.isFinite(maxInputPer1m)) {
+      candidates = candidates.filter((m) => m.input_per_1m <= maxInputPer1m);
+    }
+
+    return candidates
+      .sort((a, b) => {
+        if (a.provider_connected !== b.provider_connected) return a.provider_connected ? -1 : 1;
+        return a.input_per_1m - b.input_per_1m;
+      })
+      .map((m) => ({
+        model: m,
+        reason: `${m.provider_connected ? '当前平台已连接 · ' : ''}上下文 ${(m.context_window / 1000).toFixed(0)}K · 单价 $${m.input_per_1m}/$${m.output_per_1m} per 1M（仅作透明建议，不自动切号扣费）`,
+      }));
+  }
+
+  // ===== Prompts Repository =====
+
+  public getPrompt(id: string): PromptRecord | null {
+    const row = this.db.prepare('SELECT * FROM prompts WHERE id = ?').get(id) as
+      | {
+          id: string;
+          title: string;
+          category: PromptCategory;
+          tags_json: string;
+          shortcut: string | null;
+          is_favorite: number;
+          shared_with_extension: number;
+          target_model_family: PromptRecord['target_model_family'];
+          latest_version: number;
+          usage_count: number;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+
+    const ver = this.db
+      .prepare('SELECT content, variables_json FROM prompt_versions WHERE prompt_id = ? AND version = ?')
+      .get(row.id, row.latest_version) as { content: string; variables_json: string } | undefined;
+
+    return {
+      id: row.id,
+      title: row.title,
+      category: row.category,
+      tags: JSON.parse(row.tags_json) as string[],
+      shortcut: row.shortcut,
+      is_favorite: Boolean(row.is_favorite),
+      shared_with_extension: Boolean(row.shared_with_extension),
+      target_model_family: row.target_model_family,
+      latest_version: row.latest_version,
+      content: ver?.content ?? '',
+      variables: ver ? (JSON.parse(ver.variables_json) as string[]) : [],
+      usage_count: row.usage_count,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  public listPrompts(opts?: { sharedOnly?: boolean; category?: string; query?: string }): PromptRecord[] {
+    const rows = this.db
+      .prepare('SELECT id FROM prompts ORDER BY is_favorite DESC, updated_at DESC')
+      .all() as Array<{ id: string }>;
+
+    let items = rows.map((r) => this.getPrompt(r.id)!);
+    if (opts?.sharedOnly) {
+      items = items.filter((p) => p.shared_with_extension);
+    }
+    if (opts?.category && opts.category !== 'all') {
+      items = items.filter((p) => p.category === opts.category);
+    }
+    if (opts?.query && opts.query.trim()) {
+      const q = opts.query.trim().toLowerCase();
+      items = items.filter(
+        (p) =>
+          p.title.toLowerCase().includes(q) ||
+          p.content.toLowerCase().includes(q) ||
+          (p.shortcut ?? '').toLowerCase().includes(q) ||
+          p.tags.some((t) => t.toLowerCase().includes(q)),
+      );
+    }
+    return items;
+  }
+
+  public listPromptVersions(promptId: string): PromptVersionRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM prompt_versions WHERE prompt_id = ? ORDER BY version DESC')
+      .all(promptId) as Array<{
+      id: string;
+      prompt_id: string;
+      version: number;
+      content: string;
+      variables_json: string;
+      change_note: string | null;
+      created_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      prompt_id: r.prompt_id,
+      version: r.version,
+      content: r.content,
+      variables: JSON.parse(r.variables_json) as string[],
+      change_note: r.change_note,
+      created_at: r.created_at,
+    }));
+  }
+
+  public createPrompt(input: CreatePromptInput): { prompt: PromptRecord; event: EventEnvelope } {
+    return this.inTransaction(() => {
+      const id = `prm_${crypto.randomBytes(5).toString('hex')}`;
+      const now = new Date().toISOString();
+      const vars = extractPromptVariables(input.content);
+
+      this.db
+        .prepare(
+          `INSERT INTO prompts (
+            id, title, category, tags_json, shortcut, is_favorite,
+            shared_with_extension, target_model_family, latest_version, usage_count, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          input.title,
+          input.category,
+          JSON.stringify(input.tags),
+          input.shortcut ?? null,
+          input.is_favorite ? 1 : 0,
+          input.shared_with_extension ? 1 : 0,
+          input.target_model_family,
+          now,
+          now,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO prompt_versions (id, prompt_id, version, content, variables_json, change_note, created_at)
+           VALUES (?, ?, 1, ?, ?, ?, ?)`,
+        )
+        .run(
+          `prv_${crypto.randomBytes(5).toString('hex')}`,
+          id,
+          input.content,
+          JSON.stringify(vars),
+          input.change_note ?? '创建模板',
+          now,
+        );
+
+      const event = this.appendEvent({
+        type: 'prompt.updated',
+        subject: { type: 'prompt', id },
+        payload: { title: input.title, version: 1 },
+      });
+
+      return { prompt: this.getPrompt(id)!, event };
+    });
+  }
+
+  public updatePrompt(id: string, patch: UpdatePromptInput): { prompt: PromptRecord; event: EventEnvelope } | null {
+    return this.inTransaction(() => {
+      const current = this.getPrompt(id);
+      if (!current) return null;
+
+      const now = new Date().toISOString();
+      const contentChanged = patch.content !== undefined && patch.content !== current.content;
+      const nextVersion = contentChanged ? current.latest_version + 1 : current.latest_version;
+
+      if (contentChanged) {
+        const vars = extractPromptVariables(patch.content!);
+        this.db
+          .prepare(
+            `INSERT INTO prompt_versions (id, prompt_id, version, content, variables_json, change_note, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            `prv_${crypto.randomBytes(5).toString('hex')}`,
+            id,
+            nextVersion,
+            patch.content!,
+            JSON.stringify(vars),
+            patch.change_note ?? `修订 v${nextVersion}`,
+            now,
+          );
+      }
+
+      this.db
+        .prepare(
+          `UPDATE prompts
+           SET title = ?, category = ?, tags_json = ?, shortcut = ?,
+               is_favorite = ?, shared_with_extension = ?, target_model_family = ?,
+               latest_version = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          patch.title ?? current.title,
+          patch.category ?? current.category,
+          JSON.stringify(patch.tags ?? current.tags),
+          patch.shortcut !== undefined ? patch.shortcut : current.shortcut,
+          (patch.is_favorite ?? current.is_favorite) ? 1 : 0,
+          (patch.shared_with_extension ?? current.shared_with_extension) ? 1 : 0,
+          patch.target_model_family ?? current.target_model_family,
+          nextVersion,
+          now,
+          id,
+        );
+
+      const event = this.appendEvent({
+        type: 'prompt.updated',
+        subject: { type: 'prompt', id },
+        payload: { title: patch.title ?? current.title, version: nextVersion },
+      });
+
+      return { prompt: this.getPrompt(id)!, event };
+    });
+  }
+
+  public recordPromptUse(id: string): void {
+    this.db.prepare('UPDATE prompts SET usage_count = usage_count + 1 WHERE id = ?').run(id);
+  }
+
+  public deletePrompt(id: string): boolean {
+    return this.inTransaction(() => {
+      this.db.prepare('DELETE FROM prompt_versions WHERE prompt_id = ?').run(id);
+      const res = this.db.prepare('DELETE FROM prompts WHERE id = ?').run(id);
+      return Number(res.changes) > 0;
+    });
   }
 
   public checkIdempotency(

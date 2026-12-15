@@ -9,13 +9,18 @@ import type {
   CreateChargeInput,
   CreateConnectionInput,
   CreatePipelineInput,
+  CreatePromptInput,
   CreateQuotaSnapshotInput,
   CreateTaskInput,
   EventEnvelope,
   LogEntry,
+  ModelCatalogRecord,
+  ModelTaskScenario,
   OverviewSnapshot,
   PairingRequestRecord,
   PriceVersion,
+  PromptRecord,
+  PromptVersionRecord,
   QuotaSnapshotRecord,
   RunLogChunk,
   RunRecord,
@@ -23,8 +28,10 @@ import type {
   Settings,
   TaskRecord,
   TimeRange,
+  UpdatePromptInput,
   UpdateSettingsInput,
   UpdateTaskInput,
+  UpsertModelInput,
   UsageSummary,
 } from '@nexus-ai/contracts';
 
@@ -87,6 +94,25 @@ export interface NexusBridge {
   cancelRun: (runId: string) => Promise<{ cancel_requested: boolean }>;
   reconcileRun: (runId: string, resolution: 'failed' | 'cancelled') => Promise<{ run: RunRecord }>;
   listArtifacts: (taskId?: string) => Promise<{ items: ArtifactRecord[] }>;
+  // V0.4 Model Center & Prompt Center
+  listModels: () => Promise<{ items: ModelCatalogRecord[]; bindings: Record<string, string> }>;
+  upsertModel: (payload: UpsertModelInput) => Promise<ModelCatalogRecord>;
+  deleteModel: (id: string) => Promise<{ deleted: boolean }>;
+  recommendModels: (
+    scenario: ModelTaskScenario,
+    maxInputPer1m?: number,
+  ) => Promise<{ scenario: ModelTaskScenario; advisory_only: boolean; items: Array<{ model: ModelCatalogRecord; reason: string }> }>;
+  setModelBinding: (scenario: ModelTaskScenario, modelCatalogId: string) => Promise<{ bindings: Record<string, string> }>;
+  listPrompts: (params?: { category?: string; q?: string; sharedOnly?: boolean }) => Promise<{ items: PromptRecord[] }>;
+  listPromptVersions: (id: string) => Promise<{ items: PromptVersionRecord[] }>;
+  createPrompt: (payload: CreatePromptInput) => Promise<PromptRecord>;
+  updatePrompt: (id: string, payload: UpdatePromptInput) => Promise<PromptRecord>;
+  deletePrompt: (id: string) => Promise<{ deleted: boolean }>;
+  renderPrompt: (id: string, values: Record<string, string>) => Promise<{ prompt_id: string; version: number; rendered: string }>;
+  optimizePrompt: (
+    draft: string,
+    targetModelFamily: 'general' | 'claude' | 'gpt' | 'gemini' | 'reasoning',
+  ) => Promise<{ optimized: string; improvements: string[]; mode: string }>;
   onEvent: (callback: (msg: { kind: string; data?: EventEnvelope }) => void) => () => void;
 }
 
@@ -183,6 +209,43 @@ const browserFallbackBridge: NexusBridge = {
     }),
   listArtifacts: (taskId) =>
     browserFetch(`/v1/artifacts${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`),
+  listModels: () => browserFetch('/v1/models'),
+  upsertModel: (payload) => browserFetch('/v1/models', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteModel: (id) => browserFetch(`/v1/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  recommendModels: (scenario, maxInputPer1m) =>
+    browserFetch(
+      `/v1/models/recommend?scenario=${encodeURIComponent(scenario)}${
+        maxInputPer1m ? `&maxInputPer1m=${encodeURIComponent(String(maxInputPer1m))}` : ''
+      }`,
+    ),
+  setModelBinding: (scenario, modelCatalogId) =>
+    browserFetch('/v1/models/bindings', {
+      method: 'POST',
+      body: JSON.stringify({ scenario, model_catalog_id: modelCatalogId }),
+    }),
+  listPrompts: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.category) qs.set('category', params.category);
+    if (params.q) qs.set('q', params.q);
+    if (params.sharedOnly) qs.set('shared_only', 'true');
+    const s = qs.toString();
+    return browserFetch(`/v1/prompts${s ? `?${s}` : ''}`);
+  },
+  listPromptVersions: (id) => browserFetch(`/v1/prompts/${encodeURIComponent(id)}/versions`),
+  createPrompt: (payload) => browserFetch('/v1/prompts', { method: 'POST', body: JSON.stringify(payload) }),
+  updatePrompt: (id, payload) =>
+    browserFetch(`/v1/prompts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePrompt: (id) => browserFetch(`/v1/prompts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  renderPrompt: (id, values) =>
+    browserFetch(`/v1/prompts/${encodeURIComponent(id)}/render`, {
+      method: 'POST',
+      body: JSON.stringify({ values }),
+    }),
+  optimizePrompt: (draft, targetModelFamily) =>
+    browserFetch('/v1/prompts/optimize', {
+      method: 'POST',
+      body: JSON.stringify({ draft, target_model_family: targetModelFamily }),
+    }),
   onEvent: () => () => {},
 };
 

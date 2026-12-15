@@ -41,6 +41,19 @@ contextBridge.exposeInMainWorld('nexus', {
   cancelRun: (runId) => ipcRenderer.invoke('nexus:runs:cancel', runId),
   reconcileRun: (runId, resolution) => ipcRenderer.invoke('nexus:runs:reconcile', runId, resolution),
   listArtifacts: (taskId) => ipcRenderer.invoke('nexus:artifacts:list', taskId),
+  // V0.4 Model Center & Prompt Center
+  listModels: () => ipcRenderer.invoke('nexus:models:list'),
+  upsertModel: (payload) => ipcRenderer.invoke('nexus:models:upsert', payload),
+  deleteModel: (id) => ipcRenderer.invoke('nexus:models:delete', id),
+  recommendModels: (scenario, maxInputPer1m) => ipcRenderer.invoke('nexus:models:recommend', scenario, maxInputPer1m),
+  setModelBinding: (scenario, modelCatalogId) => ipcRenderer.invoke('nexus:models:bind', scenario, modelCatalogId),
+  listPrompts: (params) => ipcRenderer.invoke('nexus:prompts:list', params),
+  listPromptVersions: (id) => ipcRenderer.invoke('nexus:prompts:versions', id),
+  createPrompt: (payload) => ipcRenderer.invoke('nexus:prompts:create', payload),
+  updatePrompt: (id, payload) => ipcRenderer.invoke('nexus:prompts:update', id, payload),
+  deletePrompt: (id) => ipcRenderer.invoke('nexus:prompts:delete', id),
+  renderPrompt: (id, values) => ipcRenderer.invoke('nexus:prompts:render', id, values),
+  optimizePrompt: (draft, targetModelFamily) => ipcRenderer.invoke('nexus:prompts:optimize', draft, targetModelFamily),
   onEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('nexus:event', listener);

@@ -13,12 +13,12 @@ import type { Locale, ModuleId } from '@nexus-ai/contracts';
 import { MODULE_META } from '../lib/i18n';
 
 interface RoadmapModuleViewProps {
-  moduleId: Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'settings'>;
+  moduleId: Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'models' | 'prompts' | 'settings'>;
   locale: Locale;
 }
 
 const BLUEPRINTS: Record<
-  Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'settings'>,
+  Exclude<ModuleId, 'overview' | 'usage' | 'agents' | 'models' | 'prompts' | 'settings'>,
   {
     icon: React.ComponentType<{ className?: string }>;
     gradient: string;
@@ -29,74 +29,6 @@ const BLUEPRINTS: Record<
     guaranteesEn: string[];
   }
 > = {
-  models: {
-    icon: Cpu,
-    gradient: 'from-violet-500/20 via-indigo-500/10 to-transparent',
-    taglineZh: '跨平台模型目录、API Key DPAPI 加密管理、价格版本与模型对比',
-    taglineEn: 'Cross-provider model catalog, DPAPI-encrypted keys, pricing versions, and comparisons.',
-    capabilities: [
-      {
-        titleZh: '模型目录与能力矩阵',
-        titleEn: 'Model Catalog & Capabilities',
-        descZh: '按供应商、端点、上下文窗口与多模态能力检索与分类',
-        descEn: 'Search and filter models by provider, endpoint, context window, and capabilities.',
-      },
-      {
-        titleZh: 'API Key 安全保管',
-        titleEn: 'DPAPI Key Vault',
-        descZh: '通过 Windows DPAPI CurrentUser 加密存储，业务库仅保留引用',
-        descEn: 'Encrypted via Windows DPAPI; never stored in plaintext in SQLite.',
-      },
-      {
-        titleZh: '价格版本与成本对比',
-        titleEn: 'Pricing History & Comparison',
-        descZh: '按生效时间记录各模型单价，为用量估算提供可追溯依据',
-        descEn: 'Versioned pricing tables for transparent cost estimation and model comparison.',
-      },
-      {
-        titleZh: '任务级模型建议',
-        titleEn: 'Advisory Model Recommendations',
-        descZh: '仅提供透明建议，绝不未经授权自动切换账号或消耗额度',
-        descEn: 'Advisory-only recommendations; never switches accounts silently.',
-      },
-    ],
-    guaranteesZh: ['支持 OpenAI、Anthropic、Google、DeepSeek 及兼容端点', '只读连接探测优先，计费探测前显式告知'],
-    guaranteesEn: ['Supports OpenAI, Anthropic, Google, DeepSeek, and OpenAI-compatible APIs', 'Read-only probes first'],
-  },
-  prompts: {
-    icon: Sparkles,
-    gradient: 'from-fuchsia-500/20 via-violet-500/10 to-transparent',
-    taglineZh: '桌面端与浏览器扩展共享的版本化提示词库与场景模板中心',
-    taglineEn: 'Versioned prompt library and scenario templates shared across Desktop and Browser Extension.',
-    capabilities: [
-      {
-        titleZh: '场景模板与变量渲染',
-        titleEn: 'Scenario Templates & Variables',
-        descZh: '内置编程、研究、学习、分析、写作模板，安全替换声明变量',
-        descEn: 'Built-in templates for coding, research, study, analysis, and writing.',
-      },
-      {
-        titleZh: '只追加修订历史',
-        titleEn: 'Append-only Revisions',
-        descZh: '完整保留每次修改差异，历史任务始终指向原版本',
-        descEn: 'Full revision diff history with immutable task references.',
-      },
-      {
-        titleZh: '扩展快捷插入',
-        titleEn: 'Browser Extension Quick Insert',
-        descZh: '在 ChatGPT / Claude / Gemini 网页内一键预览并插入，不自动提交',
-        descEn: 'Preview and insert into web chat inputs with explicit user confirmation.',
-      },
-      {
-        titleZh: '模型适配与优化',
-        titleEn: 'Model Adaptation',
-        descZh: '本地规则优先优化，调用外部模型优化前单独确认内容与费用',
-        descEn: 'Local rule optimization first; explicit opt-in before external LLM calls.',
-      },
-    ],
-    guaranteesZh: ['浏览器扩展仅读取用户明确共享的模板版本', '绝不保存用户填入的敏感临时变量'],
-    guaranteesEn: ['Extension only reads explicitly shared revisions', 'Sensitive template variables are never persisted'],
-  },
   workspaces: {
     icon: FolderKanban,
     gradient: 'from-sky-500/20 via-blue-500/10 to-transparent',

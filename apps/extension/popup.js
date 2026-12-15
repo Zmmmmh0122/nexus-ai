@@ -2,32 +2,139 @@ const statusEl = document.getElementById('status');
 const detailEl = document.getElementById('status-detail');
 const pairBtn = document.getElementById('pair-btn');
 const pairCodeEl = document.getElementById('pair-code');
+const claimBtn = document.getElementById('claim-btn');
+const promptSection = document.getElementById('prompt-section');
+const promptSelect = document.getElementById('prompt-select');
+const varsBox = document.getElementById('vars-box');
+const previewBox = document.getElementById('preview-box');
+const insertBtn = document.getElementById('insert-btn');
+
+let currentPairingId = null;
+let sharedPrompts = [];
+
+function renderSelectedPromptUI() {
+  const p = sharedPrompts.find((item) => item.id === promptSelect.value);
+  varsBox.innerHTML = '';
+  if (!p) return;
+  previewBox.value = p.content;
+
+  for (const v of p.variables || []) {
+    const inp = document.createElement('input');
+    inp.placeholder = `填写 {{${v}}}...`;
+    inp.dataset.varName = v;
+    inp.addEventListener('input', updateRenderedPreview);
+    varsBox.appendChild(inp);
+  }
+}
+
+function updateRenderedPreview() {
+  const p = sharedPrompts.find((item) => item.id === promptSelect.value);
+  if (!p) return;
+  let text = p.content;
+  const inputs = varsBox.querySelectorAll('input');
+  inputs.forEach((inp) => {
+    const key = inp.dataset.varName;
+    if (inp.value) {
+      text = text.split(`{{${key}}}`).join(inp.value);
+    }
+  });
+  previewBox.value = text;
+}
+
+function loadSharedPrompts() {
+  chrome.runtime.sendMessage({ type: 'NEXUS_LIST_PROMPTS' }, (res) => {
+    if (res && res.ok && res.data && Array.isArray(res.data.items)) {
+      sharedPrompts = res.data.items;
+      promptSection.style.display = 'block';
+      pairBtn.style.display = 'none';
+      promptSelect.innerHTML = '';
+      sharedPrompts.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = `${p.shortcut ? p.shortcut + ' · ' : ''}${p.title} (v${p.latest_version})`;
+        promptSelect.appendChild(opt);
+      });
+      renderSelectedPromptUI();
+    }
+  });
+}
+
+promptSelect.addEventListener('change', renderSelectedPromptUI);
 
 chrome.runtime.sendMessage({ type: 'NEXUS_PING' }, (res) => {
-  if (res && res.ok) {
-    statusEl.textContent = '已连接';
+  if (res && res.ok && res.data) {
+    statusEl.textContent = res.data.paired ? '已配对' : '在线未配对';
     statusEl.style.color = '#34d399';
-    detailEl.textContent = 'Native Messaging 桥与本地服务通信正常。';
+    detailEl.textContent = res.data.paired
+      ? '已连接本地智枢服务，仅读取您明确共享的提示词模板。'
+      : '请点击下方按钮与桌面端配对。';
+    if (res.data.paired) loadSharedPrompts();
   } else {
     statusEl.textContent = '未连接桥';
     statusEl.style.color = '#fbbf24';
-    detailEl.textContent =
-      '尚未注册本地 Native Messaging Host 或服务未启动。可在桌面端设置页查看诊断信息。';
+    detailEl.textContent = '尚未注册 Native Messaging Host 或本地服务未启动。';
   }
 });
 
 pairBtn.addEventListener('click', () => {
-  pairBtn.disabled = true;
-  pairBtn.textContent = '正在请求配对...';
   chrome.runtime.sendMessage({ type: 'NEXUS_REQUEST_PAIRING' }, (res) => {
-    pairBtn.disabled = false;
-    pairBtn.textContent = '发起桌面端配对';
     if (res && res.ok && res.data && res.data.code) {
+      currentPairingId = res.data.pairing_id;
       pairCodeEl.style.display = 'block';
       pairCodeEl.textContent = res.data.code;
-      detailEl.textContent = '请在 Nexus AI 桌面端「系统设置」核对此 6 位配对码并批准。';
-    } else {
-      detailEl.textContent = `配对请求未送达：${(res && res.error) || '请先启动本地服务并注册 Native Host'}`;
+      claimBtn.style.display = 'block';
+      detailEl.textContent = '请在桌面端「系统设置」批准此 6 位验证码，随后点击下方完成绑定。';
     }
+  });
+});
+
+claimBtn.addEventListener('click', () => {
+  if (!currentPairingId) return;
+  chrome.runtime.sendMessage({ type: 'NEXUS_CLAIM_PAIRING', pairing_id: currentPairingId }, (res) => {
+    if (res && res.ok && res.data && res.data.status === 'approved') {
+      pairCodeEl.style.display = 'none';
+      claimBtn.style.display = 'none';
+      statusEl.textContent = '已配对';
+      loadSharedPrompts();
+    } else {
+      detailEl.textContent = '尚未检测到批准，请先在桌面端点击批准。';
+    }
+  });
+});
+
+insertBtn.addEventListener('click', async () => {
+  const p = sharedPrompts.find((item) => item.id === promptSelect.value);
+  if (!p) return;
+  const values = {};
+  varsBox.querySelectorAll('input').forEach((inp) => {
+    values[inp.dataset.varName] = inp.value;
+  });
+
+  chrome.runtime.sendMessage({ type: 'NEXUS_RENDER_PROMPT', prompt_id: p.id, values }, async (res) => {
+    const textToInsert = (res && res.ok && res.data && res.data.rendered) || previewBox.value;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || !tab.id) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [textToInsert],
+      func: (text) => {
+        const el =
+          document.querySelector('textarea') ||
+          document.querySelector('[contenteditable="true"]');
+        if (!el) {
+          alert('当前页面未找到可插入的聊天输入框');
+          return;
+        }
+        el.focus();
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+          el.value = text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          el.textContent = text;
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+      },
+    });
   });
 });
