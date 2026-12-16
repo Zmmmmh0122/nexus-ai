@@ -95,11 +95,12 @@ export class WindowsCredentialVault {
       const b64 = Buffer.from(plaintext, 'utf8').toString('base64');
       const script = [
         'Add-Type -AssemblyName System.Security',
-        `$bytes = [Convert]::FromBase64String('${b64}')`,
+        '$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())',
         '$enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
         '[Convert]::ToBase64String($enc)',
       ].join('; ');
       const protectedB64 = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        input: b64,
         encoding: 'utf8',
         windowsHide: true,
       }).trim();
@@ -117,11 +118,12 @@ export class WindowsCredentialVault {
     if (process.platform === 'win32') {
       const script = [
         'Add-Type -AssemblyName System.Security',
-        `$enc = [Convert]::FromBase64String('${protectedB64}')`,
+        '$enc = [Convert]::FromBase64String([Console]::In.ReadToEnd())',
         '$dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
         '[Convert]::ToBase64String($dec)',
       ].join('; ');
       const plainB64 = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        input: protectedB64,
         encoding: 'utf8',
         windowsHide: true,
       }).trim();

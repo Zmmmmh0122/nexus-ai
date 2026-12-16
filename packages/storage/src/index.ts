@@ -1,9 +1,14 @@
+import { isDeepStrictEqual } from 'node:util';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   DEFAULT_DASHBOARD_CARDS,
+  portableConfiguration,
+  type Configuration,
+  type ImportSummary,
+  type CleanupSummary,
   STANDARD_WORKSPACE_DOCS,
   type AgentCapabilities,
   type AgentDriverType,
@@ -723,6 +728,9 @@ export class NexusStorage {
     const journalRow = this.db.prepare('PRAGMA journal_mode = WAL;').get() as { journal_mode?: string } | undefined;
     this.walEnabled = (journalRow?.journal_mode ?? '').toLowerCase() === 'wal';
     this.runMigrations();
+    // V0.5 may have left an unclaimed token here. The column now holds a marker only.
+    this.db.exec("UPDATE pairing_requests SET issued_token_once = 'pending' WHERE issued_token_once LIKE 'nx_%'");
+
     this.dataGeneration = this.ensureMeta('data_generation', `gen_${crypto.randomBytes(8).toString('hex')}`);
     this.ensureDefaultSettings();
     this.ensureDefaultPrices();
@@ -1124,6 +1132,8 @@ export class NexusStorage {
   }
 
   public inTransaction<T>(fn: () => T): T {
+    // Nested repository operations share the caller's atomic unit of work.
+    if (this.db.isTransaction) return fn();
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = fn();
@@ -1650,7 +1660,7 @@ export class NexusStorage {
       }
 
       const scopes = JSON.parse(row.requested_scopes_json) as string[];
-      const { client, token } = this.registerClient({
+      const { client } = this.registerClient({
         kind: row.kind,
         name: row.name,
         browser: row.browser,
@@ -1664,7 +1674,7 @@ export class NexusStorage {
            SET status = 'approved', issued_client_id = ?, issued_token_once = ?
            WHERE pairing_id = ?`,
         )
-        .run(client.client_id, token, pairingId);
+        .run(client.client_id, 'pending', pairingId);
 
       const event = this.appendEvent({
         type: 'client.paired',
@@ -1690,14 +1700,20 @@ export class NexusStorage {
   public claimPairingToken(pairingId: string): { status: string; client_id?: string; token?: string } | null {
     return this.inTransaction(() => {
       const row = this.db
-        .prepare('SELECT status, issued_client_id, issued_token_once FROM pairing_requests WHERE pairing_id = ?')
+        .prepare('SELECT status, expires_at, issued_client_id, issued_token_once FROM pairing_requests WHERE pairing_id = ?')
         .get(pairingId) as
-        | { status: string; issued_client_id: string | null; issued_token_once: string | null }
+        | { status: string; expires_at: string; issued_client_id: string | null; issued_token_once: string | null }
         | undefined;
       if (!row) return null;
-      if (row.status === 'approved' && row.issued_token_once && row.issued_client_id) {
+      if (row.status === 'approved' && row.issued_token_once === 'pending' && row.issued_client_id) {
         this.db.prepare('UPDATE pairing_requests SET issued_token_once = NULL WHERE pairing_id = ?').run(pairingId);
-        return { status: 'approved', client_id: row.issued_client_id, token: row.issued_token_once };
+        if (row.expires_at < new Date().toISOString()) return { status: 'expired' };
+        // Generate the bearer only at claim. A revoked client must never be reactivated.
+        const token = 'nx_' + crypto.randomBytes(24).toString('hex');
+        const result = this.db.prepare("UPDATE clients SET token_hash = ? WHERE client_id = ? AND status = 'active'")
+          .run(hashToken(token), row.issued_client_id);
+        if (!result.changes) return { status: 'revoked' };
+        return { status: 'approved', client_id: row.issued_client_id, token };
       }
       return { status: row.status };
     });
@@ -3769,6 +3785,50 @@ export class NexusStorage {
       }
     }
 
+    const connectedProviders = new Set(
+      (
+        this.db
+          .prepare(`SELECT DISTINCT provider FROM connections WHERE status = 'connected'`)
+          .all() as Array<{ provider: string }>
+      ).map((r) => r.provider),
+    );
+
+    const usageStats = this.db
+      .prepare(
+        `SELECT provider, model, token_semantics_json, input_tokens, output_tokens, cache_tokens
+         FROM usage_facts`,
+      )
+      .all() as Array<{
+      provider: string;
+      model: string;
+      token_semantics_json: string;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      cache_tokens: number | null;
+    }>;
+
+    return this.modelDefinitions().map((r) => {
+      const matchedUsage = usageStats.filter(
+        (u) =>
+          u.provider === r.provider &&
+          normalizeModelFamily(u.model).toLowerCase() === r.model_id.toLowerCase(),
+      );
+      const reqs = matchedUsage.length;
+      const toks = matchedUsage.reduce((acc, u) => {
+        const sem = JSON.parse(u.token_semantics_json) as TokenSemantics;
+        return acc + computeEffectiveTotalTokens(u.input_tokens, u.output_tokens, u.cache_tokens, sem);
+      }, 0);
+
+      return {
+        ...r,
+        historical_requests: reqs,
+        historical_tokens: toks,
+        provider_connected: connectedProviders.has(r.provider),
+      };
+    });
+  }
+
+  private modelDefinitions() {
     const rows = this.db
       .prepare('SELECT * FROM models_catalog ORDER BY provider ASC, input_per_1m DESC')
       .all() as Array<{
@@ -3792,165 +3852,130 @@ export class NexusStorage {
       updated_at: string;
     }>;
 
-    const connectedProviders = new Set(
-      (
-        this.db
-          .prepare(`SELECT DISTINCT provider FROM connections WHERE status = 'connected'`)
-          .all() as Array<{ provider: string }>
-      ).map((r) => r.provider),
-    );
-
-    const usageStats = this.db
-      .prepare(
-        `SELECT provider, model, token_semantics_json, input_tokens, output_tokens, cache_tokens
-         FROM usage_facts`,
-      )
-      .all() as Array<{
-      provider: string;
-      model: string;
-      token_semantics_json: string;
-      input_tokens: number | null;
-      output_tokens: number | null;
-      cache_tokens: number | null;
-    }>;
-
-    return rows.map((r) => {
-      const matchedUsage = usageStats.filter(
-        (u) =>
-          u.provider === r.provider &&
-          normalizeModelFamily(u.model).toLowerCase() === r.model_id.toLowerCase(),
-      );
-      const reqs = matchedUsage.length;
-      const toks = matchedUsage.reduce((acc, u) => {
-        const sem = JSON.parse(u.token_semantics_json) as TokenSemantics;
-        return acc + computeEffectiveTotalTokens(u.input_tokens, u.output_tokens, u.cache_tokens, sem);
-      }, 0);
-
-      return {
-        id: r.id,
-        provider: r.provider,
-        model_id: r.model_id,
-        display_name: r.display_name,
-        category: r.category,
-        context_window: r.context_window,
-        max_output_tokens: r.max_output_tokens,
-        supports_vision: Boolean(r.supports_vision),
-        supports_tools: Boolean(r.supports_tools),
-        supports_reasoning: Boolean(r.supports_reasoning),
-        input_per_1m: r.input_per_1m,
-        output_per_1m: r.output_per_1m,
-        cache_read_per_1m: r.cache_read_per_1m,
-        currency: r.currency,
-        recommended_scenarios: JSON.parse(r.recommended_scenarios_json) as ModelTaskScenario[],
-        is_custom: Boolean(r.is_custom),
-        notes: r.notes,
-        historical_requests: reqs,
-        historical_tokens: toks,
-        provider_connected: connectedProviders.has(r.provider),
-        updated_at: r.updated_at,
-      };
-    });
+    return rows.map((r) => ({
+      id: r.id,
+      provider: r.provider,
+      model_id: r.model_id,
+      display_name: r.display_name,
+      category: r.category,
+      context_window: r.context_window,
+      max_output_tokens: r.max_output_tokens,
+      supports_vision: Boolean(r.supports_vision),
+      supports_tools: Boolean(r.supports_tools),
+      supports_reasoning: Boolean(r.supports_reasoning),
+      input_per_1m: r.input_per_1m,
+      output_per_1m: r.output_per_1m,
+      cache_read_per_1m: r.cache_read_per_1m,
+      currency: r.currency,
+      recommended_scenarios: JSON.parse(r.recommended_scenarios_json) as ModelTaskScenario[],
+      is_custom: Boolean(r.is_custom),
+      notes: r.notes,
+      updated_at: r.updated_at,
+    }));
   }
 
   public upsertModelCatalog(input: UpsertModelInput): { model: ModelCatalogRecord; event: EventEnvelope } {
     return this.inTransaction(() => {
-      const now = new Date().toISOString();
-      const existing = input.id
-        ? (this.db.prepare('SELECT id, is_custom FROM models_catalog WHERE id = ?').get(input.id) as
-            | { id: string; is_custom: number }
-            | undefined)
-        : (this.db
-            .prepare('SELECT id, is_custom FROM models_catalog WHERE provider = ? AND model_id = ?')
-            .get(input.provider, input.model_id) as { id: string; is_custom: number } | undefined);
+      const event = this.writeModel(input);
+      const model = this.listModelsCatalog().find((m) => m.id === event.subject.id)!;
+      return { model, event };
+    });
+  }
 
-      const id = existing?.id ?? input.id ?? `mdl_${crypto.randomBytes(5).toString('hex')}`;
+  private writeModel(input: UpsertModelInput): EventEnvelope {
+    const now = new Date().toISOString();
+    const existing = input.id
+      ? (this.db.prepare('SELECT id, is_custom FROM models_catalog WHERE id = ?').get(input.id) as
+          | { id: string; is_custom: number }
+          | undefined)
+      : (this.db
+          .prepare('SELECT id, is_custom FROM models_catalog WHERE provider = ? AND model_id = ?')
+          .get(input.provider, input.model_id) as { id: string; is_custom: number } | undefined);
 
-      if (existing) {
-        this.db
-          .prepare(
-            `UPDATE models_catalog
-             SET provider = ?, model_id = ?, display_name = ?, category = ?,
-                 context_window = ?, max_output_tokens = ?, supports_vision = ?,
-                 supports_tools = ?, supports_reasoning = ?, input_per_1m = ?,
-                 output_per_1m = ?, cache_read_per_1m = ?, currency = ?,
-                 recommended_scenarios_json = ?, notes = ?, updated_at = ?
-             WHERE id = ?`,
-          )
-          .run(
-            input.provider,
-            input.model_id,
-            input.display_name,
-            input.category,
-            input.context_window,
-            input.max_output_tokens,
-            input.supports_vision ? 1 : 0,
-            input.supports_tools ? 1 : 0,
-            input.supports_reasoning ? 1 : 0,
-            input.input_per_1m,
-            input.output_per_1m,
-            input.cache_read_per_1m ?? null,
-            input.currency,
-            JSON.stringify(input.recommended_scenarios),
-            input.notes ?? null,
-            now,
-            id,
-          );
-      } else {
-        this.db
-          .prepare(
-            `INSERT INTO models_catalog (
-              id, provider, model_id, display_name, category, context_window, max_output_tokens,
-              supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
-              cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-          )
-          .run(
-            id,
-            input.provider,
-            input.model_id,
-            input.display_name,
-            input.category,
-            input.context_window,
-            input.max_output_tokens,
-            input.supports_vision ? 1 : 0,
-            input.supports_tools ? 1 : 0,
-            input.supports_reasoning ? 1 : 0,
-            input.input_per_1m,
-            input.output_per_1m,
-            input.cache_read_per_1m ?? null,
-            input.currency,
-            JSON.stringify(input.recommended_scenarios),
-            input.notes ?? null,
-            now,
-          );
-      }
+    const id = existing?.id ?? input.id ?? `mdl_${crypto.randomBytes(5).toString('hex')}`;
 
-      // Sync price_versions so Usage cost estimates immediately reflect updated model prices
+    if (existing) {
       this.db
         .prepare(
-          `INSERT INTO price_versions (
-            id, provider, model, currency, input_per_1m, output_per_1m, cache_read_per_1m, effective_from, source_label
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Model Center Updated Price')`,
+          `UPDATE models_catalog
+           SET provider = ?, model_id = ?, display_name = ?, category = ?,
+               context_window = ?, max_output_tokens = ?, supports_vision = ?,
+               supports_tools = ?, supports_reasoning = ?, input_per_1m = ?,
+               output_per_1m = ?, cache_read_per_1m = ?, currency = ?,
+               recommended_scenarios_json = ?, notes = ?, updated_at = ?
+           WHERE id = ?`,
         )
         .run(
-          `prc_${crypto.randomBytes(5).toString('hex')}`,
           input.provider,
           input.model_id,
-          input.currency,
+          input.display_name,
+          input.category,
+          input.context_window,
+          input.max_output_tokens,
+          input.supports_vision ? 1 : 0,
+          input.supports_tools ? 1 : 0,
+          input.supports_reasoning ? 1 : 0,
           input.input_per_1m,
           input.output_per_1m,
           input.cache_read_per_1m ?? null,
+          input.currency,
+          JSON.stringify(input.recommended_scenarios),
+          input.notes ?? null,
+          now,
+          id,
+        );
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO models_catalog (
+            id, provider, model_id, display_name, category, context_window, max_output_tokens,
+            supports_vision, supports_tools, supports_reasoning, input_per_1m, output_per_1m,
+            cache_read_per_1m, currency, recommended_scenarios_json, is_custom, notes, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        )
+        .run(
+          id,
+          input.provider,
+          input.model_id,
+          input.display_name,
+          input.category,
+          input.context_window,
+          input.max_output_tokens,
+          input.supports_vision ? 1 : 0,
+          input.supports_tools ? 1 : 0,
+          input.supports_reasoning ? 1 : 0,
+          input.input_per_1m,
+          input.output_per_1m,
+          input.cache_read_per_1m ?? null,
+          input.currency,
+          JSON.stringify(input.recommended_scenarios),
+          input.notes ?? null,
           now,
         );
+    }
 
-      const event = this.appendEvent({
-        type: 'model.updated',
-        subject: { type: 'model', id },
-        payload: { provider: input.provider, model_id: input.model_id },
-      });
+    // Sync price_versions so Usage cost estimates immediately reflect updated model prices
+    this.db
+      .prepare(
+        `INSERT INTO price_versions (
+          id, provider, model, currency, input_per_1m, output_per_1m, cache_read_per_1m, effective_from, source_label
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Model Center Updated Price')`,
+      )
+      .run(
+        `prc_${crypto.randomBytes(5).toString('hex')}`,
+        input.provider,
+        input.model_id,
+        input.currency,
+        input.input_per_1m,
+        input.output_per_1m,
+        input.cache_read_per_1m ?? null,
+        now,
+      );
 
-      const model = this.listModelsCatalog().find((m) => m.id === id)!;
-      return { model, event };
+    return this.appendEvent({
+      type: 'model.updated',
+      subject: { type: 'model', id },
+      payload: { provider: input.provider, model_id: input.model_id },
     });
   }
 
@@ -4092,9 +4117,9 @@ export class NexusStorage {
     }));
   }
 
-  public createPrompt(input: CreatePromptInput): { prompt: PromptRecord; event: EventEnvelope } {
+  public createPrompt(input: CreatePromptInput, restoredId?: string): { prompt: PromptRecord; event: EventEnvelope } {
     return this.inTransaction(() => {
-      const id = `prm_${crypto.randomBytes(5).toString('hex')}`;
+      const id = restoredId ?? `prm_${crypto.randomBytes(5).toString('hex')}`;
       const now = new Date().toISOString();
       const vars = extractPromptVariables(input.content);
 
@@ -5018,8 +5043,8 @@ export class NexusStorage {
     return rows.map((r) => this.getAutomationRule(r.id)!);
   }
 
-  public createAutomationRule(input: CreateAutomationRuleInput): AutomationRuleRecord {
-    const id = `rul_${crypto.randomBytes(5).toString('hex')}`;
+  public createAutomationRule(input: CreateAutomationRuleInput, restoredId?: string): AutomationRuleRecord {
+    const id = restoredId ?? `rul_${crypto.randomBytes(5).toString('hex')}`;
     const now = new Date();
     const nowIso = now.toISOString();
     const forceApproval = input.action_kind === 'dispatch_agent_task' ? true : input.require_approval;
@@ -5645,6 +5670,111 @@ export class NexusStorage {
     }
 
     return { runs, events };
+  }
+
+  public exportConfiguration() {
+    const models = this.modelDefinitions().filter((model) => model.is_custom)
+      .map(({ is_custom, updated_at, ...model }) => model);
+    return portableConfiguration(this.getSettings(), models, this.listPrompts(), this.listAutomationRules());
+  }
+
+  public importConfiguration(data: Configuration, actorClientId: string, requestId: string) {
+    return this.inTransaction(() => {
+      const local = this.exportConfiguration();
+      const summary: ImportSummary = { settings_changed: false, models_changed: 0, prompts_changed: 0, rules_changed: 0 };
+      const events: EventEnvelope[] = [];
+      const conflict = () => { throw new Error('CONFIGURATION_CONFLICT'); };
+      for (const items of [data.models_catalog, data.prompts, data.automation_rules]) {
+        if (new Set(items.map((item) => item.id)).size !== items.length) conflict();
+      }
+
+      // A snapshot cannot turn off redaction on the receiving device.
+      const settings = { ...data.settings, privacy_redact_logs: local.settings.privacy_redact_logs || data.settings.privacy_redact_logs };
+      if (!isDeepStrictEqual(settings, local.settings)) {
+        events.push(this.updateSettings(settings, actorClientId, requestId).event);
+        summary.settings_changed = true;
+      }
+
+      const modelKey = (m: UpsertModelInput) => JSON.stringify([m.provider.toLowerCase(), m.model_id.toLowerCase()]);
+      const definitions = this.modelDefinitions();
+      const keys = new Set<string>();
+      for (const model of data.models_catalog) {
+        const key = modelKey(model);
+        const matches = definitions.filter((m) => modelKey(m) === key || m.id === model.id);
+        const current = matches[0];
+        if (keys.has(key) || matches.length > 1 || (current && (!current.is_custom || modelKey(current) !== key))) conflict();
+        keys.add(key);
+        const next = { ...model, id: current?.id ?? model.id };
+        if (isDeepStrictEqual(next, local.models_catalog.find((m) => m.id === next.id))) continue;
+        events.push(this.writeModel(next));
+        summary.models_changed++;
+      }
+
+      // Prefer stable IDs. Merge by title only if it identifies one unclaimed
+      // template on both sides, so same-titled templates round-trip separately.
+      const ids = new Set(data.prompts.map((p) => p.id));
+      const titles = new Map<string, number>();
+      for (const p of data.prompts) titles.set(p.title, (titles.get(p.title) ?? 0) + 1);
+      const byId = new Map(local.prompts.map((p) => [p.id, p]));
+      for (const prompt of data.prompts) {
+        let current = byId.get(prompt.id);
+        if (!current && titles.get(prompt.title) === 1) {
+          const matches = local.prompts.filter((p) => p.title === prompt.title && !ids.has(p.id));
+          if (matches.length > 1) conflict();
+          current = matches[0];
+        }
+        const next = {
+          ...prompt, id: current?.id ?? prompt.id,
+          shared_with_extension: Boolean(current?.shared_with_extension && prompt.shared_with_extension),
+        };
+        if (isDeepStrictEqual(next, current)) continue;
+        const result = current
+          ? this.updatePrompt(current.id, { ...next, change_note: 'JSON import' })!
+          : this.createPrompt(next, next.id);
+        events.push(result.event);
+        summary.prompts_changed++;
+      }
+
+      for (const rule of data.automation_rules) {
+        const current = local.automation_rules.find((r) => r.id === rule.id);
+        if (current && (current.action_kind !== rule.action_kind || current.trigger_kind !== rule.trigger_kind)) conflict();
+        if (isDeepStrictEqual(rule, current)) continue;
+        // New or changed dispatch rules need explicit re-enablement on this device.
+        const next = rule.action_kind === 'dispatch_agent_task' ? { ...rule, enabled: false, require_approval: true } : rule;
+        if (isDeepStrictEqual(next, current)) continue;
+        if (current) this.updateAutomationRule(current.id, next);
+        else this.createAutomationRule(next, next.id);
+        summary.rules_changed++;
+      }
+
+      if (Object.values(summary).some(Boolean)) {
+        events.push(this.appendEvent({
+          type: 'configuration.imported', subject: { type: 'settings', id: 'global' },
+          correlation_id: requestId, payload: { ...summary },
+        }));
+        this.recordAudit({ actorClientId, requestId, action: 'configuration.import', targetType: 'settings',
+          targetId: 'global', decision: 'allow', details: { ...summary } });
+      }
+      return { summary, events };
+    });
+  }
+
+  public cleanupHistory(actorClientId: string, requestId: string) {
+    return this.inTransaction(() => {
+      const cutoff = new Date(Date.now() - 30 * 86400_000).toISOString();
+      const summary: CleanupSummary = {
+        cutoff,
+        read_notifications_deleted: Number(this.db.prepare('DELETE FROM notifications WHERE is_read = 1').run().changes),
+        run_logs_deleted: Number(this.db.prepare('DELETE FROM run_logs WHERE occurred_at < ?').run(cutoff).changes),
+      };
+      const event = this.appendEvent({
+        type: 'maintenance.cleaned', subject: { type: 'database', id: 'history' },
+        correlation_id: requestId, payload: { ...summary },
+      });
+      this.recordAudit({ actorClientId, requestId, action: 'maintenance.cleanup', targetType: 'database',
+        targetId: 'history', decision: 'allow', details: { ...summary } });
+      return { summary, events: [event] };
+    });
   }
 
   public checkIdempotency(

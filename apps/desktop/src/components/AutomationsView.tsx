@@ -244,7 +244,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               {zh ? '自动化与通知中心 (Nexus Automations)' : 'Automations & Reports'}
             </h1>
             <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-              V0.5 Local Scheduler
+              Local Scheduler
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--nx-text-muted)]">

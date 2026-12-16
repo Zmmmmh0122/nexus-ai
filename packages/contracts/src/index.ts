@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { APP_VERSION } from './ui.js';
+export { APP_VERSION, CONFIG_MAX_BYTES, DEFAULT_DASHBOARD_CARDS } from './ui.js';
 
 export const PROTOCOL_VERSION = 1 as const;
-export const APP_VERSION = '0.5.0' as const;
 
 export const ImplementationStatusSchema = z.enum([
   'implemented',
@@ -73,6 +74,8 @@ export const EventTypeSchema = z.enum([
   'client.revoked',
   'pairing.requested',
   'backup.completed',
+  'configuration.imported',
+  'maintenance.cleaned',
   'connection.changed',
   'collection.completed',
   'usage.changed',
@@ -180,11 +183,11 @@ export const PairingRequestRecordSchema = z.object({
 export type PairingRequestRecord = z.infer<typeof PairingRequestRecordSchema>;
 
 export const CreatePairingInputSchema = z.object({
-  kind: ClientKindSchema.default('extension'),
+  kind: z.literal('extension').default('extension'),
   name: z.string().min(1).max(80),
   browser: z.string().max(40).nullable().optional(),
   extension_origin: z.string().max(200).nullable().optional(),
-  requested_scopes: z.array(z.string()).default(['prompts.read', 'observations.submit', 'overview.read']),
+  requested_scopes: z.array(z.enum(['prompts.read', 'observations.submit', 'overview.read'])).default(['prompts.read', 'observations.submit', 'overview.read']),
 });
 export type CreatePairingInput = z.infer<typeof CreatePairingInputSchema>;
 
@@ -1130,14 +1133,6 @@ export const NotificationRecordSchema = z.object({
 });
 export type NotificationRecord = z.infer<typeof NotificationRecordSchema>;
 
-export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
-  { id: 'kpi_summary', visible: true, order: 0 },
-  { id: 'platform_status', visible: true, order: 1 },
-  { id: 'usage_trend', visible: true, order: 2 },
-  { id: 'recent_activity', visible: true, order: 3 },
-  { id: 'module_matrix', visible: true, order: 4 },
-];
-
 export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
   {
     id: 'overview',
@@ -1184,7 +1179,108 @@ export const MODULE_STATUS_MATRIX: ModuleStatusSummary[] = [
   {
     id: 'settings',
     status: 'implemented',
-    target_version: 'V0.1',
-    note: '主题与语言、服务诊断、客户端配对撤销、在线备份与脱敏日志查看已实现。',
+    target_version: 'V1.0',
+    note: '主题与语言、服务诊断、配对撤销、在线备份、配置恢复与受控清理已实现。',
   },
 ];
+
+// V1 configuration snapshots carry only portable fields. Keep import validation
+// strict even where normal in-app creation accepts defaults or opaque maps.
+const portableId = z.string().regex(/^[a-zA-Z0-9_.-]{1,120}$/);
+const portableSettings = SettingsSchema.omit({ version: true, updated_at: true }).extend({
+  timezone: z.string().min(1).max(100).refine((timeZone) => {
+    try { new Intl.DateTimeFormat('en', { timeZone }); return true; } catch { return false; }
+  }),
+  dashboard_cards: z.array(DashboardCardConfigSchema.extend({ id: portableId }).strict()).max(100),
+}).strict();
+const portableModel = UpsertModelInputSchema.extend({
+  id: portableId,
+  notes: z.string().max(400).nullable(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  context_window: z.number().int().positive().safe(),
+  max_output_tokens: z.number().int().positive().safe(),
+  input_per_1m: z.number().nonnegative().finite(),
+  output_per_1m: z.number().nonnegative().finite(),
+  cache_read_per_1m: z.number().nonnegative().finite().nullable(),
+}).strict();
+const portablePrompt = CreatePromptInputSchema.omit({ change_note: true }).extend({
+  id: portableId,
+  shared_with_extension: z.boolean(),
+  shortcut: z.string().max(40).nullable(),
+}).strict();
+const portableRule = CreateAutomationRuleInputSchema.extend({
+  id: portableId,
+  enabled: z.boolean(),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().max(400).nullable(),
+  trigger_config: z.object({
+    daily_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+    interval_minutes: z.number().int().min(1).max(525600).optional(),
+    threshold_percent: z.number().min(0).max(100).optional(),
+    provider: z.string().max(50).optional(),
+  }).strict(),
+  action_config: z.object({
+    range: TimeRangeSchema.optional(),
+    agent_id: z.string().max(120).optional(),
+    goal: z.string().max(20000).optional(),
+  }).strict(),
+}).strict();
+
+// Projection is used only for trusted local records and the known V0.5 shape.
+// Never strip unrecognized fields from a V1 input before validating it.
+export function portableConfiguration(settings: Settings, models: UpsertModelInput[], prompts: PromptRecord[], rules: AutomationRuleRecord[]) {
+  const { version, updated_at, ...preferences } = settings;
+  return {
+    settings: preferences,
+    models_catalog: models,
+    prompts: prompts.map(({ latest_version, variables, usage_count, created_at, updated_at, ...prompt }) => prompt),
+    automation_rules: rules.map(({ last_run_at, next_run_at, last_status, created_at, updated_at, ...rule }) => rule),
+  };
+}
+
+export const credentialPattern = /(?:\b(?:sk-|rk-|nx_(?:desktop_|extension_)?|gh[pousr]_|github_pat_|AIza|AKIA|xox[baprs]-)[\w.-]{5,}|\bBearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_ -]?key|(?:access[_ -]?|refresh[_ -]?)?token|(?:client[_ -]?)?secret|password|authorization|cookie|密钥|密码)["']?\s*[:=]\s*["']?(?!\{\{)\S+)/i;
+function containsCredential(value: unknown): boolean {
+  if (typeof value === 'string') return credentialPattern.test(value) || value.includes('\0');
+  return !!value && typeof value === 'object' && Object.values(value).some(containsCredential);
+}
+
+export const ConfigurationSchema = z.object({
+  format_version: z.literal(1),
+  app_version: z.string().regex(/^1\.\d+\.\d+$/),
+  schema_version: z.literal(7),
+  exported_at: z.string().datetime(),
+  settings: portableSettings,
+  models_catalog: z.array(portableModel).max(2000),
+  prompts: z.array(portablePrompt).max(5000),
+  automation_rules: z.array(portableRule).max(1000),
+}).strict().refine((data) => !containsCredential(data), 'Credentials are not portable');
+export type Configuration = z.infer<typeof ConfigurationSchema>;
+
+const legacyConfiguration = z.object({
+  app_version: z.literal('0.5.0'),
+  schema_version: z.literal(7),
+  exported_at: z.string().datetime(),
+  settings: SettingsSchema.strict(),
+  prompts: z.array(PromptRecordSchema.strict()),
+  automation_rules: z.array(AutomationRuleRecordSchema.strict()),
+  connections: z.array(z.unknown()),
+  workspaces: z.array(z.unknown()),
+  clients: z.array(z.unknown()),
+  recent_events: z.array(z.unknown()),
+}).strict().transform((data) => ({
+  format_version: 1, app_version: APP_VERSION, schema_version: data.schema_version, exported_at: data.exported_at,
+  ...portableConfiguration(data.settings, [], data.prompts, data.automation_rules),
+})).pipe(ConfigurationSchema);
+export const ImportConfigurationSchema = z.union([ConfigurationSchema, legacyConfiguration]);
+export const CleanupInputSchema = z.object({ confirm: z.literal(true) }).strict();
+export interface ImportSummary {
+  settings_changed: boolean;
+  models_changed: number;
+  prompts_changed: number;
+  rules_changed: number;
+}
+export interface CleanupSummary {
+  read_notifications_deleted: number;
+  run_logs_deleted: number;
+  cutoff: string;
+}

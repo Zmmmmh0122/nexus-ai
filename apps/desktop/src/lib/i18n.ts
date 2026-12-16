@@ -70,10 +70,10 @@ export const MODULE_META: Record<
   settings: {
     zh: '系统设置',
     en: 'Settings',
-    shortZh: '连接、配对、备份与日志',
-    shortEn: 'Service, pairing & logs',
+    shortZh: '配对、备份、恢复与清理',
+    shortEn: 'Pairing, backup & restore',
     group: 'system',
-    targetVersion: 'V0.1',
+    targetVersion: 'V1.0',
   },
 };
 

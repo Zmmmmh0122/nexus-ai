@@ -1,6 +1,9 @@
 import { WindowsCredentialVault, readDiscovery, resolveNexusPaths } from '@nexus-ai/platform-windows';
 
-const EXTENSION_TOKEN_REF = 'native_host_extension_token';
+const origin = process.argv[2] ?? '';
+const extensionId = /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1];
+if (!extensionId) throw new Error('Missing extension origin');
+const EXTENSION_TOKEN_REF = 'native_host_' + extensionId;
 
 function writeNativeMessage(obj: unknown): void {
   const payload = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -44,7 +47,7 @@ async function handleMessage(msg: {
       vault.setSecret(EXTENSION_TOKEN_REF, data.token);
       return { status: 'approved', client_id: data.client_id };
     }
-    return data;
+    return { status: data.status === 'approved' ? 'already_claimed' : data.status };
   }
 
   const token = vault.getSecret(EXTENSION_TOKEN_REF);
@@ -109,7 +112,7 @@ process.stdin.on('data', (chunk: Buffer) => {
       };
       void handleMessage(parsed)
         .then((result) => writeNativeMessage(result))
-        .catch((err) => writeNativeMessage({ error: err instanceof Error ? err.message : 'BRIDGE_ERROR' }));
+        .catch(() => writeNativeMessage({ error: 'BRIDGE_ERROR' }));
     } catch {
       writeNativeMessage({ error: 'INVALID_JSON' });
     }

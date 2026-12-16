@@ -3,6 +3,9 @@ import { NexusService } from './server.js';
 const port = process.env.NEXUS_SERVICE_PORT ? Number(process.env.NEXUS_SERVICE_PORT) : 47821;
 const host = process.env.NEXUS_SERVICE_HOST ?? '127.0.0.1';
 const desktopBootstrapToken = process.env.NEXUS_DESKTOP_TOKEN;
+// Never pass desktop authentication or Electron launch flags to CLI agents.
+delete process.env.NEXUS_DESKTOP_TOKEN;
+delete process.env.ELECTRON_RUN_AS_NODE;
 
 const service = new NexusService({
   port,
@@ -26,5 +29,6 @@ const shutdown = async () => {
   process.exit(0);
 };
 
+if (process.send) process.once('disconnect', () => void shutdown());
 process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());

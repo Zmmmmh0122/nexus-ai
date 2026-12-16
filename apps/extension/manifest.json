@@ -1,9 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Nexus AI（智枢）",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "description": "Nexus AI local-first browser companion for Chrome & Edge. Scoped prompt quick-insert, zero credential scraping.",
-  "permissions": ["storage", "activeTab", "scripting", "nativeMessaging"],
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
   "optional_host_permissions": [
     "https://chatgpt.com/*",
     "https://claude.ai/*",

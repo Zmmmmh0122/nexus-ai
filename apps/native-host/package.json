@@ -1,10 +1,16 @@
 {
   "name": "@nexus-ai/native-host",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
   "dependencies": {
-    "@nexus-ai/platform-windows": "0.1.0"
+    "@nexus-ai/platform-windows": "1.0.0"
+  },
+  "scripts": {
+    "build:bridge": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

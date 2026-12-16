@@ -1,6 +1,6 @@
 {
   "name": "@nexus-ai/storage",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -8,6 +8,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@nexus-ai/contracts": "0.1.0"
+    "@nexus-ai/contracts": "1.0.0"
   }
 }

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bell, CheckCircle2, Info, XCircle } from 'lucide-react';
+import { APP_VERSION, DEFAULT_DASHBOARD_CARDS } from '@nexus-ai/contracts/ui';
 import {
-  DEFAULT_DASHBOARD_CARDS,
   type ModuleId,
   type OverviewSnapshot,
   type Settings,
@@ -10,13 +10,14 @@ import {
 import { getNexusApi } from './lib/api';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
-import { UsageView } from './components/UsageView';
-import { AgentsView } from './components/AgentsView';
-import { ModelsView } from './components/ModelsView';
-import { PromptsView } from './components/PromptsView';
-import { WorkspacesView } from './components/WorkspacesView';
-import { AutomationsView } from './components/AutomationsView';
-import { SettingsView } from './components/SettingsView';
+
+const UsageView = React.lazy(() => import('./components/UsageView').then((m) => ({ default: m.UsageView })));
+const AgentsView = React.lazy(() => import('./components/AgentsView').then((m) => ({ default: m.AgentsView })));
+const ModelsView = React.lazy(() => import('./components/ModelsView').then((m) => ({ default: m.ModelsView })));
+const PromptsView = React.lazy(() => import('./components/PromptsView').then((m) => ({ default: m.PromptsView })));
+const WorkspacesView = React.lazy(() => import('./components/WorkspacesView').then((m) => ({ default: m.WorkspacesView })));
+const AutomationsView = React.lazy(() => import('./components/AutomationsView').then((m) => ({ default: m.AutomationsView })));
+const SettingsView = React.lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
 
 interface ToastState {
   id: number;
@@ -94,11 +95,20 @@ export const App: React.FC = () => {
 
   // Subscribe to real-time events from Local Event Bus
   useEffect(() => {
-    return api.onEvent((msg) => {
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = api.onEvent((msg) => {
       if (msg.kind === 'event' || msg.kind === 'resync_required') {
-        void refreshAll();
+        // Coalesce bursts of committed events from a single configuration import.
+        if (!pending) pending = setTimeout(() => {
+          pending = undefined;
+          void refreshAll();
+        }, 100);
       }
     });
+    return () => {
+      clearTimeout(pending);
+      unsubscribe();
+    };
   }, [api, refreshAll]);
 
   const handleUpdateSettings = useCallback(
@@ -179,7 +189,7 @@ export const App: React.FC = () => {
                 </span>
               )}
             </button>
-            <span className="nx-mono">V0.5 All 8 Modules Live</span>
+            <span className="nx-mono">v{APP_VERSION}</span>
           </div>
         </header>
 
@@ -199,56 +209,63 @@ export const App: React.FC = () => {
             />
           )}
 
-          {activeModule === 'usage' && (
-            <UsageView
-              locale={settings.locale}
-              timeRange={settings.dashboard_time_range}
-              onChangeTimeRange={(range) => void handleUpdateSettings({ dashboard_time_range: range })}
-              onToast={showToast}
-              onDataChanged={() => void refreshAll()}
-            />
-          )}
+          <React.Suspense fallback={
+            <p role="status" className="py-8 text-center text-sm text-[var(--nx-text-muted)]">
+              {settings.locale === 'zh-CN' ? '正在加载模块…' : 'Loading module…'}
+            </p>
+          }>
+            {activeModule === 'usage' && (
+              <UsageView
+                locale={settings.locale}
+                timeRange={settings.dashboard_time_range}
+                onChangeTimeRange={(range) => void handleUpdateSettings({ dashboard_time_range: range })}
+                onToast={showToast}
+                onDataChanged={() => void refreshAll()}
+              />
+            )}
 
-          {activeModule === 'agents' && (
-            <AgentsView
-              locale={settings.locale}
-              onToast={showToast}
-              onDataChanged={() => void refreshAll()}
-            />
-          )}
+            {activeModule === 'agents' && (
+              <AgentsView
+                locale={settings.locale}
+                onToast={showToast}
+                onDataChanged={() => void refreshAll()}
+              />
+            )}
 
-          {activeModule === 'models' && (
-            <ModelsView locale={settings.locale} onToast={showToast} />
-          )}
+            {activeModule === 'models' && (
+              <ModelsView locale={settings.locale} onToast={showToast} />
+            )}
 
-          {activeModule === 'prompts' && (
-            <PromptsView locale={settings.locale} onToast={showToast} />
-          )}
+            {activeModule === 'prompts' && (
+              <PromptsView locale={settings.locale} onToast={showToast} />
+            )}
 
-          {activeModule === 'workspaces' && (
-            <WorkspacesView
-              locale={settings.locale}
-              onToast={showToast}
-              onNavigate={setActiveModule}
-            />
-          )}
+            {activeModule === 'workspaces' && (
+              <WorkspacesView
+                locale={settings.locale}
+                onToast={showToast}
+                onNavigate={setActiveModule}
+              />
+            )}
 
-          {activeModule === 'automations' && (
-            <AutomationsView
-              locale={settings.locale}
-              onToast={showToast}
-              onNotificationsChanged={() => void refreshAll()}
-            />
-          )}
+            {activeModule === 'automations' && (
+              <AutomationsView
+                locale={settings.locale}
+                onToast={showToast}
+                onNotificationsChanged={() => void refreshAll()}
+              />
+            )}
 
-          {activeModule === 'settings' && (
-            <SettingsView
-              settings={settings}
-              serviceHealth={overview?.service ?? null}
-              onUpdateSettings={handleUpdateSettings}
-              onToast={showToast}
-            />
-          )}
+            {activeModule === 'settings' && (
+              <SettingsView
+                settings={settings}
+                serviceHealth={overview?.service ?? null}
+                onRefresh={refreshAll}
+                onUpdateSettings={handleUpdateSettings}
+                onToast={showToast}
+              />
+            )}
+          </React.Suspense>
         </main>
       </div>
 

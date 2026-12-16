@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('nexus', {
   listLogs: (limit) => ipcRenderer.invoke('nexus:logs:list', limit),
   createBackup: () => ipcRenderer.invoke('nexus:backup:create'),
   exportData: () => ipcRenderer.invoke('nexus:export:create'),
+  importData: (data) => ipcRenderer.invoke('nexus:config:import', data),
+  cleanupHistory: (confirmation) => ipcRenderer.invoke('nexus:history:cleanup', confirmation),
   // V0.2 Usage Intelligence
   getUsageSummary: (range) => ipcRenderer.invoke('nexus:usage:summary', range),
   getTelemetryDashboard: (range, provider) => ipcRenderer.invoke('nexus:usage:telemetry', range, provider),

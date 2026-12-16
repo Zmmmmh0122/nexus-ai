@@ -1,0 +1,32 @@
+appId: ai.nexus.desktop
+productName: Nexus AI
+directories:
+  output: ../../release
+electronDist: ../../node_modules/electron/dist
+asar: true
+npmRebuild: false
+files:
+  - dist/**/*
+  - electron/*.cjs
+  - package.json
+extraResources:
+  - from: ../../USER_GUIDE.md
+    to: USER_GUIDE.md
+  - from: ../service/dist/service.mjs
+    to: service.mjs
+  - from: ../native-host/dist
+    to: browser
+win:
+  target:
+    - portable
+    - nsis
+  signExecutable: false
+portable:
+  artifactName: Nexus-AI-${version}-${arch}-Portable.${ext}
+nsis:
+  artifactName: Nexus-AI-${version}-${arch}-Setup.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  runAfterFinish: false
+  deleteAppDataOnUninstall: false

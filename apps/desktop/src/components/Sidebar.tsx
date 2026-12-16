@@ -10,6 +10,7 @@ import {
   Workflow,
   Zap,
 } from 'lucide-react';
+import { APP_VERSION } from '@nexus-ai/contracts/ui';
 import type { Locale, ModuleId, ServiceHealth } from '@nexus-ai/contracts';
 import { MODULE_META } from '../lib/i18n';
 
@@ -145,7 +146,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
           <span className="nx-mono rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-500 dark:text-emerald-400">
-            v{serviceHealth?.app_version ?? '0.1.0'}
+            v{serviceHealth?.app_version ?? APP_VERSION}
           </span>
         </button>
       </div>

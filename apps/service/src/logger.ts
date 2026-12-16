@@ -1,14 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { LogEntry } from '@nexus-ai/contracts';
+import { credentialPattern, type LogEntry } from '@nexus-ai/contracts';
 
 const SENSITIVE_KEY_PATTERN = /(token|secret|key|password|authorization|cookie|credential)/i;
 
 export function redactValue(value: unknown, shouldRedact: boolean): unknown {
-  if (!shouldRedact) return value;
   if (typeof value === 'string') {
-    if (value.startsWith('nx_') || value.startsWith('sk-') || value.startsWith('Bearer ')) {
+    if (credentialPattern.test(value) || value.startsWith('nx_') || value.startsWith('sk-')) {
       return '[REDACTED]';
     }
     return value;
@@ -19,7 +18,8 @@ export function redactValue(value: unknown, shouldRedact: boolean): unknown {
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = SENSITIVE_KEY_PATTERN.test(k) ? '[REDACTED]' : redactValue(v, shouldRedact);
+      const privateContext = shouldRedact && /path|prompt|content|goal|email/i.test(k);
+      out[k] = SENSITIVE_KEY_PATTERN.test(k) || privateContext ? '[REDACTED]' : redactValue(v, shouldRedact);
     }
     return out;
   }
@@ -52,7 +52,7 @@ export class NexusLogger {
       timestamp: new Date().toISOString(),
       level,
       component,
-      message,
+      message: String(redactValue(message, this.redactEnabled)),
       ...(opts?.request_id ? { request_id: opts.request_id } : {}),
       ...(opts?.meta
         ? { meta: redactValue(opts.meta, this.redactEnabled) as Record<string, unknown> }

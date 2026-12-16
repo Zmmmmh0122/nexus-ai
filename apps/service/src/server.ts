@@ -6,6 +6,10 @@ import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   APP_VERSION,
+  CONFIG_MAX_BYTES,
+  CleanupInputSchema,
+  ConfigurationSchema,
+  ImportConfigurationSchema,
   CreateAgentInputSchema,
   CreateAutomationRuleInputSchema,
   CreateChargeInputSchema,
@@ -85,22 +89,21 @@ const DESKTOP_SCOPES = [
   'clients.manage',
   'logs.read',
   'backup.create',
+  'configuration.import',
+  'maintenance.cleanup',
   'events.subscribe',
 ];
 
 function isAllowedHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
-  const hostname = hostHeader.split(':')[0]?.toLowerCase();
-  return hostname === '127.0.0.1' || hostname === 'localhost';
+  return !!hostHeader && /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(hostHeader);
 }
 
 function isAllowedOrigin(originHeader: string | undefined): boolean {
   // Non-browser clients (Electron main, Native Host, Node) omit Origin
   if (!originHeader) return true;
   // Allow Electron dev server or chrome/edge extension origins only when authenticated
-  if (originHeader.startsWith('http://127.0.0.1:') || originHeader.startsWith('http://localhost:')) return true;
-  if (originHeader.startsWith('chrome-extension://') || originHeader.startsWith('extension://')) return true;
-  return false;
+  return /^http:\/\/(?:127\.0\.0\.1|localhost):\d{1,5}$/.test(originHeader)
+    || /^(?:chrome-extension|extension):\/\/[a-p]{32}$/.test(originHeader);
 }
 
 export class NexusService {
@@ -599,13 +602,13 @@ export class NexusService {
     this.sendJson(res, statusCode, payload, requestId);
   }
 
-  private async readJsonBody(req: IncomingMessage): Promise<unknown> {
+  private async readJsonBody(req: IncomingMessage, limit = 1024 * 1024): Promise<unknown> {
     const chunks: Buffer[] = [];
     let total = 0;
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
-      if (total > 1024 * 1024) {
+      if (total > limit) {
         throw new Error('PAYLOAD_TOO_LARGE');
       }
       chunks.push(buf);
@@ -2252,40 +2255,75 @@ export class NexusService {
         return;
       }
 
-      if (method === 'POST' && pathname === '/v1/export') {
-        if (!this.requireScope(client, 'settings.read')) {
-          this.sendError(res, 403, 'FORBIDDEN', 'Missing settings.read scope', requestId);
+      if (method === 'POST' && ['/v1/export', '/v1/import', '/v1/cleanup'].includes(pathname)) {
+        const scope = pathname === '/v1/export' ? 'settings.read'
+          : pathname === '/v1/import' ? 'configuration.import' : 'maintenance.cleanup';
+        if (client.client_id !== 'cli_desktop_primary' || client.kind !== 'desktop' || !this.requireScope(client, scope)) {
+          this.sendError(res, 403, 'FORBIDDEN', 'Desktop permission required', requestId);
           return;
         }
-        this.sendJson(
-          res,
-          200,
-          {
+        if (pathname === '/v1/export') {
+          const snapshot = ConfigurationSchema.safeParse({
+            format_version: 1,
             exported_at: new Date().toISOString(),
             app_version: APP_VERSION,
             schema_version: this.storage.getSchemaVersion(),
-            settings: this.storage.getSettings(),
-            connections: this.storage.listConnections(),
-            workspaces: this.storage.listWorkspaces(),
-            automation_rules: this.storage.listAutomationRules(),
-            prompts: this.storage.listPrompts(),
-            clients: this.storage.listClients().map((c) => ({
-              client_id: c.client_id,
-              kind: c.kind,
-              name: c.name,
-              status: c.status,
-              scopes: c.scopes,
-              created_at: c.created_at,
-            })),
-            recent_events: this.storage.listRecentEvents(50),
-          },
-          requestId,
-        );
+            ...this.storage.exportConfiguration(),
+          });
+          if (!snapshot.success || Buffer.byteLength(JSON.stringify(snapshot.data)) > CONFIG_MAX_BYTES) {
+            this.sendError(res, 422, 'VALIDATION_ERROR', 'Check configuration for invalid fields, credentials or excessive size', requestId);
+            return;
+          }
+          this.sendJson(res, 200, snapshot.data, requestId);
+          return;
+        }
+
+        const importing = pathname === '/v1/import';
+        const raw = await this.readJsonBody(req, importing ? CONFIG_MAX_BYTES : 1024);
+        const parsed = importing ? ImportConfigurationSchema.safeParse(raw) : CleanupInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', importing
+            ? 'Invalid or unsafe Nexus configuration' : 'Explicit cleanup confirmation required', requestId);
+          return;
+        }
+        const key = req.headers['idempotency-key']?.toString();
+        const route = 'POST:' + pathname;
+        const hash = crypto.createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex');
+        if (key) {
+          const previous = this.storage.checkIdempotency(client.client_id, route, key, hash);
+          if (previous.hit === 'conflict') {
+            this.sendError(res, 409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key reused with different body', requestId);
+            return;
+          }
+          if (previous.hit === 'replay') {
+            this.sendJson(res, previous.statusCode, previous.body, requestId);
+            return;
+          }
+        }
+
+        const { summary, events } = this.storage.inTransaction(() => {
+          const result = 'format_version' in parsed.data
+            ? this.storage.importConfiguration(parsed.data, client.client_id, requestId)
+            : this.storage.cleanupHistory(client.client_id, requestId);
+          if (key) this.storage.saveIdempotency(client.client_id, route, key, hash, 200, result.summary);
+          return result;
+        });
+        if (importing) this.logger.setRedactEnabled(this.storage.getSettings().privacy_redact_logs);
+        for (const event of events) this.eventBus.publish(event);
+        this.sendJson(res, 200, summary, requestId);
         return;
       }
 
       this.sendError(res, 404, 'NOT_FOUND', `Route ${method} ${pathname} not found`, requestId);
     } catch (err) {
+      if (err instanceof SyntaxError || (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE')) {
+        this.sendError(res, err instanceof SyntaxError ? 400 : 413, 'VALIDATION_ERROR', 'Malformed or oversized JSON', requestId);
+        return;
+      }
+      if (err instanceof Error && err.message === 'CONFIGURATION_CONFLICT') {
+        this.sendError(res, 409, 'VERSION_CONFLICT', 'Conflicting configuration identities. No changes applied.', requestId);
+        return;
+      }
       this.logger.error('http', 'Unhandled request error', {
         request_id: requestId,
         meta: { method, pathname, error: err instanceof Error ? err.message : String(err) },

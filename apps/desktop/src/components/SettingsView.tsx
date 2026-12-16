@@ -4,6 +4,7 @@ import {
   Chrome,
   DatabaseBackup,
   Download,
+  Upload,
   Globe,
   KeyRound,
   Moon,
@@ -23,11 +24,13 @@ import type {
   Settings,
   Theme,
 } from '@nexus-ai/contracts';
+import { CONFIG_MAX_BYTES } from '@nexus-ai/contracts/ui';
 import { getNexusApi } from '../lib/api';
 
 interface SettingsViewProps {
   settings: Settings;
   serviceHealth: ServiceHealth | null;
+  onRefresh: () => Promise<void>;
   onUpdateSettings: (patch: Partial<Settings>) => Promise<void>;
   onToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -35,6 +38,7 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   serviceHealth,
+  onRefresh,
   onUpdateSettings,
   onToast,
 }) => {
@@ -59,7 +63,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     void loadDiagnostics();
-  }, []);
+    return api.onEvent((message) => {
+      if (message.data?.type === 'pairing.requested') void loadDiagnostics();
+    });
+  }, [api]);
+
+  const zh = locale === 'zh-CN';
+  const [pending, setPending] = useState<File | 'cleanup' | null>(null);
+  const [result, setResult] = useState('');
+  const confirmation = React.useRef<HTMLDialogElement>(null);
+
+  const confirmAction = (action: File | 'cleanup') => {
+    setPending(action);
+    setResult('');
+    confirmation.current?.showModal();
+  };
+
+  const handleConfirmed = async () => {
+    if (!pending || busy) return;
+    confirmation.current?.close();
+    setBusy(true);
+    try {
+      if (pending === 'cleanup') {
+        const { read_notifications_deleted: n, run_logs_deleted: l } = await api.cleanupHistory({ confirm: true });
+        setResult(zh ? `已清理 ${n} 条已读通知、${l} 条过期运行日志。` : `Removed ${n} read notifications and ${l} old log entries.`);
+      } else {
+        if (pending.size > CONFIG_MAX_BYTES) throw new Error(zh ? '文件超过 8 MiB 限制。' : 'File exceeds 8 MiB.');
+        const data: unknown = JSON.parse(await pending.text());
+        const { settings_changed: s, models_changed: m, prompts_changed: p, rules_changed: r } = await api.importData(data);
+        setResult(zh
+          ? `恢复完成。设置${s ? '已更新' : '无变化'}，更新了 ${m} 个模型、${p} 个提示词和 ${r} 条规则。`
+          : `Restored. Settings ${s ? 'updated' : 'unchanged'}. Changed ${m} models, ${p} prompts and ${r} rules.`);
+      }
+      await onRefresh();
+    } catch (err) {
+      let message = err instanceof Error ? err.message : 'Operation failed';
+      if (err instanceof SyntaxError) message = zh ? '文件不是有效的 JSON。' : 'Invalid JSON file.';
+      else if (zh && message.includes('Invalid or unsafe')) message = '格式不支持或检测到疑似凭据，未导入任何配置。';
+      else if (zh && message.includes('Conflicting configuration')) message = '配置标识冲突，已取消全部更改。';
+      onToast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleBackup = async () => {
     setBusy(true);
@@ -83,16 +129,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setBusy(true);
     try {
       const data = await api.exportData();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `nexus-ai-export-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onToast(locale === 'zh-CN' ? '配置与事件导出完成（不含密钥）' : 'Exported JSON without secrets', 'success');
+      onToast(locale === 'zh-CN' ? '已发起配置下载' : 'Configuration download started', 'success');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Export failed', 'error');
+      const message = err instanceof Error ? err.message : 'Export failed';
+      onToast(zh && message.includes('Check configuration')
+        ? '无法导出。请检查配置格式、疑似凭据及文件大小。' : message, 'error');
     } finally {
       setBusy(false);
     }
@@ -227,7 +275,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="mt-4 space-y-2.5">
             <label className="flex cursor-pointer items-center justify-between rounded-xl bg-[var(--nx-surface-elevated)] px-3.5 py-2.5 text-xs">
               <span className="text-[var(--nx-text)]">
-                {locale === 'zh-CN' ? '日志敏感字段自动脱敏（推荐）' : 'Auto-redact sensitive fields in logs'}
+                {locale === 'zh-CN' ? '额外隐藏日志中的路径与提示词' : 'Also redact paths and prompts in logs'}
               </span>
               <input
                 type="checkbox"
@@ -260,7 +308,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {locale === 'zh-CN' ? '本地后台服务与数据存储' : 'Local Backend Service & Storage'}
             </h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={busy}
@@ -279,8 +327,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Download className="h-3.5 w-3.5" />
               {locale === 'zh-CN' ? '导出 JSON' : 'Export JSON'}
             </button>
+            <input
+              id="configuration-file"
+              type="file"
+              className="hidden"
+              accept=".json,application/json"
+              disabled={busy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) confirmAction(file);
+              }}
+            />
+            <button type="button" disabled={busy} onClick={() => document.getElementById('configuration-file')?.click()}
+              className="nx-surface-elevated inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-[var(--nx-text)] disabled:opacity-50">
+              <Upload className="h-3.5 w-3.5" />{zh ? '导入 JSON' : 'Import JSON'}
+            </button>
+            <button type="button" disabled={busy} onClick={() => confirmAction('cleanup')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/30 px-3 py-1.5 text-xs font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-50">
+              <Trash2 className="h-3.5 w-3.5" />{zh ? '清理历史记录' : 'Clean up history'}
+            </button>
           </div>
         </div>
+        <p className="mt-3 text-xs leading-5 text-[var(--nx-text-muted)]">
+          {zh ? 'JSON 仅迁移偏好设置、自定义模型、最新提示词和自动化规则。需要完整历史记录时，请创建 SQLite 在线备份。'
+            : 'JSON includes preferences, custom models, latest prompts and automation rules. Use a SQLite backup for full history.'}
+        </p>
+        {result && <p role="status" className="mt-2 text-xs text-[var(--nx-text)]">{result}</p>}
+        <dialog ref={confirmation} aria-labelledby="maintenance-title" onClose={() => setPending(null)}
+          className="m-auto max-w-md rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)] p-6 text-[var(--nx-text)] shadow-xl backdrop:bg-black/60">
+          <h3 id="maintenance-title" className="text-base font-semibold">
+            {pending === 'cleanup' ? (zh ? '确认清理历史记录？' : 'Clean up history?') : (zh ? '确认合并配置？' : 'Merge configuration?')}
+          </h3>
+          <p className="mt-3 break-words text-sm leading-6 text-[var(--nx-text-secondary)]">
+            {pending === 'cleanup'
+              ? (zh ? '将永久删除全部已读通知及 30 天前的运行日志。未读通知、任务、账本、用量历史及工作空间文件均保留。'
+                : 'Permanently remove all read notifications and run logs older than 30 days. Unread notifications, tasks, charges, usage and workspace files are kept.')
+              : (zh ? `从「${pending?.name}」合并设置、模型、提示词和规则。同名提示词内容变化时会追加版本。新模板默认私有，新增或修改的派发规则会停用。请仅导入可信文件。`
+                : `Merge settings, models, prompts and rules from “${pending?.name}”. Changed prompts get a new version. New prompts are private. New or changed dispatch rules are disabled. Only use trusted files.`)}
+          </p>
+          <div className="mt-5 flex justify-end gap-3 text-sm">
+            <button type="button" autoFocus onClick={() => confirmation.current?.close()} className="rounded-lg px-4 py-2">{zh ? '取消' : 'Cancel'}</button>
+            <button type="button" disabled={busy} onClick={() => void handleConfirmed()}
+              className={`rounded-lg px-4 py-2 text-white ${pending === 'cleanup' ? 'bg-rose-600' : 'bg-violet-600'}`}>
+              {pending === 'cleanup' ? (zh ? '确认清理' : 'Delete history') : (zh ? '确认导入' : 'Import')}
+            </button>
+          </div>
+        </dialog>
 
         {serviceHealth && (
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">

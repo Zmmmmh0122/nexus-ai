@@ -27,7 +27,7 @@ nexus-ai/
 │   ├── desktop/           # Electron + React 19 + TypeScript + Tailwind CSS v4 桌面端
 │   ├── extension/         # Chrome / Edge Manifest V3 浏览器扩展
 │   └── native-host/       # 扩展 Native Messaging 本地通信桥
-└── tests/                 # V0.1–V0.5 自动化单元与集成验收测试 (19/19)
+└── tests/                 # V0.1–V1.0 自动化单元与集成验收测试
 ```
 
 ## 快速启动
@@ -36,10 +36,12 @@ nexus-ai/
 # 安装依赖
 npm.cmd install
 
-# 运行全量自动化验收测试
+# 类型检查和全量自动化验收测试
+npm.cmd run typecheck
 npm.cmd test
 
-# 构建前端生产包
+# 构建本地服务和前端生产包
+npm.cmd run build:service
 npm.cmd run build:renderer --workspace=@nexus-ai/desktop
 
 # 一键启动桌面端（自动拉起本地 SQLite 后台服务，也可直接双击桌面「Nexus AI（智枢）.lnk」）
@@ -48,4 +50,10 @@ npm.cmd run start:electron --workspace=@nexus-ai/desktop
 
 ## 当前阶段
 
-- **V0.5 — Workspace & Automation（已完成）**：八大核心模块（`Overview` · `Usage` · `Agents` · `Models` · `Prompts` · `Workspaces` · `Automations` · `Settings`）已全部上线并通过自动化测试；下一阶段为 **V1.0 — Stable Release**（端到端打磨、数据导入恢复闭环与 Windows 安装包打包）。
+**V1.0.0** 提供八个模块、配置迁移与受控历史清理。数据库沿用 SQLite V7。发布版使用 Electron 自带运行时，桌面端和原生桥均无需用户安装 Node.js。外部 Agent 各自需要对应的 CLI 和账号。
+
+在 Windows x64 上运行 `npm.cmd run dist:win` 生成 `release/` 下的便携版、NSIS 安装包和 `win-unpacked` 目录。浏览器配对需要固定位置的安装版或完整解包目录。当前构建未签名，不自动发布。
+
+- [用户指南](USER_GUIDE.md) 覆盖本机同步、八模块、扩展配对和恢复。
+- [开发指南](DEVELOPER.md) 说明环境、契约、适配器、CLI、构建与隔离验收。
+- [当前交接](HANDOFF.md) 记录验证范围及尚未完成的人工检查。

@@ -1,6 +1,6 @@
 {
   "name": "@nexus-ai/agent-runtime",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@nexus-ai/contracts": "0.1.0",
-    "@nexus-ai/storage": "0.1.0"
+    "@nexus-ai/contracts": "1.0.0",
+    "@nexus-ai/storage": "1.0.0"
   }
 }

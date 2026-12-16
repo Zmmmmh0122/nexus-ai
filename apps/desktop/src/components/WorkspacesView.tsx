@@ -329,7 +329,7 @@ export const WorkspacesView: React.FC<WorkspacesViewProps> = ({ locale, onToast,
               {zh ? '项目工作空间 (Nexus Workspaces)' : 'Project Workspaces'}
             </h1>
             <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-300">
-              V0.5 Context Hub
+              Context Hub
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--nx-text-muted)]">

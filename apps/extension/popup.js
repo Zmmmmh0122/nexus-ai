@@ -14,6 +14,16 @@ const observeBtn = document.getElementById('observe-btn');
 let currentPairingId = null;
 let sharedPrompts = [];
 
+// Switching to the desktop closes a browser action popup. Keep only the
+// short-lived pairing request in session storage, never the claimed token.
+function displayPairing(pairing) {
+  currentPairingId = pairing.pairing_id;
+  pairCodeEl.style.display = 'block';
+  pairCodeEl.textContent = pairing.code;
+  claimBtn.style.display = 'block';
+  detailEl.textContent = '请在桌面端「系统设置」核对并批准此 6 位验证码，再回来完成绑定。';
+}
+
 function renderSelectedPromptUI() {
   const p = sharedPrompts.find((item) => item.id === promptSelect.value);
   varsBox.innerHTML = '';
@@ -65,13 +75,19 @@ function loadSharedPrompts() {
 promptSelect.addEventListener('change', renderSelectedPromptUI);
 
 chrome.runtime.sendMessage({ type: 'NEXUS_PING' }, (res) => {
-  if (res && res.ok && res.data) {
+  if (res && res.ok && res.data?.status === 'healthy') {
     statusEl.textContent = res.data.paired ? '已配对' : '在线未配对';
     statusEl.style.color = '#34d399';
     detailEl.textContent = res.data.paired
       ? '已连接本地智枢服务，仅读取您明确共享的提示词模板。'
       : '请点击下方按钮与桌面端配对。';
-    if (res.data.paired) loadSharedPrompts();
+    if (res.data.paired) {
+      loadSharedPrompts();
+    } else {
+      chrome.storage.session.get('pendingPairing').then(({ pendingPairing }) => {
+        if (pendingPairing && Date.parse(pendingPairing.expires_at) > Date.now()) displayPairing(pendingPairing);
+      });
+    }
   } else {
     statusEl.textContent = '未连接桥';
     statusEl.style.color = '#fbbf24';
@@ -82,11 +98,10 @@ chrome.runtime.sendMessage({ type: 'NEXUS_PING' }, (res) => {
 pairBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'NEXUS_REQUEST_PAIRING' }, (res) => {
     if (res && res.ok && res.data && res.data.code) {
-      currentPairingId = res.data.pairing_id;
-      pairCodeEl.style.display = 'block';
-      pairCodeEl.textContent = res.data.code;
-      claimBtn.style.display = 'block';
-      detailEl.textContent = '请在桌面端「系统设置」批准此 6 位验证码，随后点击下方完成绑定。';
+      const { pairing_id, code, expires_at } = res.data;
+      const pendingPairing = { pairing_id, code, expires_at };
+      void chrome.storage.session.set({ pendingPairing });
+      displayPairing(pendingPairing);
     }
   });
 });
@@ -94,7 +109,8 @@ pairBtn.addEventListener('click', () => {
 claimBtn.addEventListener('click', () => {
   if (!currentPairingId) return;
   chrome.runtime.sendMessage({ type: 'NEXUS_CLAIM_PAIRING', pairing_id: currentPairingId }, (res) => {
-    if (res && res.ok && res.data && res.data.status === 'approved') {
+    if (res && res.ok && res.data && res.data.status === 'approved' && res.data.client_id) {
+      void chrome.storage.session.remove('pendingPairing');
       pairCodeEl.style.display = 'none';
       claimBtn.style.display = 'none';
       statusEl.textContent = '已配对';

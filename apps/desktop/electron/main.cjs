@@ -1,6 +1,6 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const fs = require('node:fs');
-const os = require('node:os');
+const WebSocket = require('ws');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -9,25 +9,8 @@ const SERVICE_PORT = Number(process.env.NEXUS_SERVICE_PORT || 47821);
 const SERVICE_HOST = '127.0.0.1';
 const SERVICE_BASE_URL = `http://${SERVICE_HOST}:${SERVICE_PORT}`;
 
-function getOrCreatePersistentDesktopToken() {
-  if (process.env.NEXUS_DESKTOP_TOKEN) return process.env.NEXUS_DESKTOP_TOKEN;
-  const runtimeDir = path.join(
-    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
-    'NexusAI',
-    'runtime',
-  );
-  fs.mkdirSync(runtimeDir, { recursive: true });
-  const tokenFile = path.join(runtimeDir, 'desktop-bootstrap.token');
-  if (fs.existsSync(tokenFile)) {
-    const existing = fs.readFileSync(tokenFile, 'utf8').trim();
-    if (existing.startsWith('nx_desktop_')) return existing;
-  }
-  const fresh = `nx_desktop_${crypto.randomBytes(24).toString('hex')}`;
-  fs.writeFileSync(tokenFile, fresh, { encoding: 'utf8', mode: 0o600 });
-  return fresh;
-}
-
-const DESKTOP_TOKEN = getOrCreatePersistentDesktopToken();
+// Only the token hash is persisted by the local service. Rotate on every launch.
+const DESKTOP_TOKEN = process.env.NEXUS_DESKTOP_TOKEN || 'nx_desktop_' + crypto.randomBytes(24).toString('hex');
 
 let mainWindow = null;
 let serviceChild = null;
@@ -61,8 +44,8 @@ async function waitForService(timeoutMs = 10000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      const res = await fetch(`${SERVICE_BASE_URL}/v1/health`);
-      if (res.ok) return true;
+      const res = await fetch(`${SERVICE_BASE_URL}/v1/health`, { signal: AbortSignal.timeout(1000) });
+      if (res.ok && (await res.json()).status === 'healthy') return true;
     } catch {
       // retry
     }
@@ -72,34 +55,38 @@ async function waitForService(timeoutMs = 10000) {
 }
 
 function startLocalService() {
-  const rootDir = path.resolve(__dirname, '..', '..', '..');
-  const serviceEntry = path.join(rootDir, 'apps', 'service', 'src', 'index.ts');
-  const tsxCli = path.join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const nodeBin = process.platform === 'win32' ? 'node.exe' : 'node';
+  const root = app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '..', '..', '..');
+  const bundle = app.isPackaged ? path.join(root, 'service.mjs') : path.join(root, 'apps/service/dist/service.mjs');
+  const bundled = fs.existsSync(bundle);
+  if (app.isPackaged && !bundled) throw new Error('Missing service.mjs');
+  const args = bundled ? [bundle] : [
+    '--import', 'tsx', path.join(root, 'apps/service/src/index.ts'),
+  ];
 
-  serviceChild = spawn(nodeBin, [tsxCli, serviceEntry], {
-    cwd: rootDir,
+  serviceChild = spawn(bundled ? process.execPath : 'node', args, {
+    cwd: root,
     env: {
       ...process.env,
+      ...(bundled ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
       NEXUS_SERVICE_HOST: SERVICE_HOST,
       NEXUS_SERVICE_PORT: String(SERVICE_PORT),
       NEXUS_DESKTOP_TOKEN: DESKTOP_TOKEN,
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     windowsHide: true,
   });
-
   serviceChild.on('error', (err) => {
-    console.error('[nexus-desktop] Failed to start local service:', err);
+    console.error('[nexus-desktop] Failed to start local service:', err.message);
   });
 }
 
 function connectEventStream() {
-  if (typeof WebSocket === 'undefined') return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
     wsClient = new WebSocket(`ws://${SERVICE_HOST}:${SERVICE_PORT}/v1/events`, {
       headers: { Authorization: `Bearer ${DESKTOP_TOKEN}` },
     });
+    wsClient.on('error', () => { /* close triggers a reconnect */ });
     wsClient.addEventListener('message', (msg) => {
       try {
         const parsed = JSON.parse(String(msg.data));
@@ -168,6 +155,13 @@ function registerIpcHandlers() {
   ipcMain.handle('nexus:logs:list', guard((limit) => serviceFetch(`/v1/logs?limit=${Number(limit) || 80}`)));
   ipcMain.handle('nexus:backup:create', guard(() => serviceFetch('/v1/backup', { method: 'POST' })));
   ipcMain.handle('nexus:export:create', guard(() => serviceFetch('/v1/export', { method: 'POST' })));
+
+  ipcMain.handle('nexus:config:import', guard((data) => serviceFetch('/v1/import', {
+    method: 'POST', body: JSON.stringify(data), headers: { 'Idempotency-Key': crypto.randomUUID() },
+  })));
+  ipcMain.handle('nexus:history:cleanup', guard((confirmation) => serviceFetch('/v1/cleanup', {
+    method: 'POST', body: JSON.stringify(confirmation), headers: { 'Idempotency-Key': crypto.randomUUID() },
+  })));
 
   // V0.2 Usage Intelligence IPC
   ipcMain.handle(
@@ -474,7 +468,8 @@ function createWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  const devUrl = process.env.NEXUS_DEV_URL;
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  const devUrl = !app.isPackaged && process.env.NEXUS_DEV_URL;
   if (devUrl) {
     mainWindow.loadURL(devUrl);
   } else {
@@ -482,19 +477,35 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(async () => {
-  const alreadyUp = await waitForService(800);
-  if (!alreadyUp) {
-    startLocalService();
-    await waitForService(10000);
-  }
-  registerIpcHandlers();
-  createWindow();
-  connectEventStream();
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow?.isMinimized()) mainWindow.restore();
+    mainWindow?.focus();
+  });
+
+  app.whenReady().then(async () => {
+    if (!(await waitForService(500))) {
+      startLocalService();
+      if (!(await waitForService())) throw new Error('The local service did not start.');
+    } else if (!process.env.NEXUS_DESKTOP_TOKEN) {
+      throw new Error('The service port is already in use.');
+    }
+    const session = await serviceFetch('/v1/session');
+    if (session.health?.app_version !== app.getVersion()) throw new Error('Incompatible local service version.');
+    registerIpcHandlers();
+    createWindow();
+    connectEventStream();
+  }).catch((err) => {
+    dialog.showErrorBox('Nexus AI', err.message + '\n请退出旧版智枢，并检查本地服务端口 ' + SERVICE_PORT + '。');
+    app.quit();
+  });
+}
+
+app.on('before-quit', () => {
+  wsClient?.close();
+  if (serviceChild?.connected) serviceChild.disconnect();
 });
 
-app.on('window-all-closed', () => {
-  if (wsClient) wsClient.close();
-  if (serviceChild) serviceChild.kill();
-  if (process.platform !== 'darwin') app.quit();
-});
+app.on('window-all-closed', () => app.quit());
