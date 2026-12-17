@@ -2,6 +2,8 @@
   "name": "nexus-ai",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
+  "repository": "github:Zmmmmh0122/nexus-ai",
   "description": "Nexus AI (智枢) — Your Unified AI Command Center",
   "workspaces": [
     "packages/*",
@@ -9,6 +11,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
+    "verify": "npm run typecheck && npm test && node --check apps/extension/popup.js && node --check apps/extension/background.js && npm run build:service && npm run build:extension && npm run build:desktop",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json",

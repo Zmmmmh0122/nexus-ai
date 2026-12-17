@@ -100,7 +100,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
   const [agDriver, setAgDriver] = useState<AgentDriverType>('custom-cli');
   const [agExec, setAgExec] = useState('node');
   const [agArgs, setAgArgs] = useState('-e "process.stdin.on(\'data\', d => console.log(\'Processed:\', d.toString().slice(0,120)))"');
-  const [agDir, setAgDir] = useState('C:\\Projects\\nexus-ai');
+  const [agDir, setAgDir] = useState('');
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -201,6 +201,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
   const handleCreateCustomAgent = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      if (!agDir.trim()) throw new Error('请填写默认工作目录');
       // Parse simple space/quote args
       const parsedArgs =
         agArgs.trim().length > 0
@@ -211,7 +212,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
         driver_type: agDriver,
         executable: agExec.trim(),
         args_template: parsedArgs,
-        working_dir: agDir.trim() || 'C:\\',
+        working_dir: agDir.trim(),
         require_approval: true,
       });
       onToast(`${created.name} 已注册（状态：${created.status}）`, created.status === 'ready' ? 'success' : 'info');
@@ -838,7 +839,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
                 <input
                   value={tWorkingDir}
                   onChange={(e) => setTWorkingDir(e.target.value)}
-                  placeholder="C:\Projects\nexus-ai"
+                  placeholder="C:\Projects\my-app"
                   className="nx-surface-elevated nx-mono mt-1 w-full rounded-xl px-3 py-2 text-[var(--nx-text)]"
                 />
               </div>
@@ -924,7 +925,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
                 <input
                   value={pipeDir}
                   onChange={(e) => setPipeDir(e.target.value)}
-                  placeholder="C:\Projects\nexus-ai"
+                  placeholder="C:\Projects\my-app"
                   className="nx-surface-elevated nx-mono mt-1 w-full rounded-xl px-3 py-2 text-[var(--nx-text)]"
                 />
               </div>
@@ -1015,6 +1016,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ locale, onToast, onDataC
                 <label className="block text-[var(--nx-text-secondary)]">默认工作目录</label>
                 <input
                   value={agDir}
+                  placeholder="C:\Projects\my-app"
                   onChange={(e) => setAgDir(e.target.value)}
                   required
                   className="nx-surface-elevated nx-mono mt-1 w-full rounded-xl px-3 py-2 text-[var(--nx-text)]"

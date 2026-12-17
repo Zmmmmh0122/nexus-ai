@@ -53,10 +53,27 @@ function updateRenderedPreview() {
   previewBox.value = text;
 }
 
+function showError(res) {
+  if (['NOT_PAIRED', 'PAIRING_REVOKED'].includes(res?.error)) {
+    sharedPrompts = [];
+    promptSection.hidden = true;
+    promptSection.style.display = observeSection.style.display = 'none';
+    promptSelect.replaceChildren();
+    varsBox.replaceChildren();
+    previewBox.value = '';
+    pairBtn.style.display = 'block';
+    statusEl.textContent = '在线未配对';
+    detailEl.textContent = '授权已失效，请重新配对。';
+  } else {
+    detailEl.textContent = '操作失败。请检查桌面端、模板共享权限和当前网页。';
+  }
+}
+
 function loadSharedPrompts() {
   chrome.runtime.sendMessage({ type: 'NEXUS_LIST_PROMPTS' }, (res) => {
     if (res && res.ok && res.data && Array.isArray(res.data.items)) {
       sharedPrompts = res.data.items;
+      promptSection.hidden = false;
       promptSection.style.display = 'block';
       if (observeSection) observeSection.style.display = 'block';
       pairBtn.style.display = 'none';
@@ -68,7 +85,7 @@ function loadSharedPrompts() {
         promptSelect.appendChild(opt);
       });
       renderSelectedPromptUI();
-    }
+    } else showError(res);
   });
 }
 
@@ -102,7 +119,7 @@ pairBtn.addEventListener('click', () => {
       const pendingPairing = { pairing_id, code, expires_at };
       void chrome.storage.session.set({ pendingPairing });
       displayPairing(pendingPairing);
-    }
+    } else showError(res);
   });
 });
 
@@ -114,6 +131,7 @@ claimBtn.addEventListener('click', () => {
       pairCodeEl.style.display = 'none';
       claimBtn.style.display = 'none';
       statusEl.textContent = '已配对';
+      detailEl.textContent = '已连接桌面端，仅显示共享模板。';
       loadSharedPrompts();
     } else {
       detailEl.textContent = '尚未检测到批准，请先在桌面端点击批准。';
@@ -129,72 +147,59 @@ insertBtn.addEventListener('click', async () => {
     values[inp.dataset.varName] = inp.value;
   });
 
-  chrome.runtime.sendMessage({ type: 'NEXUS_RENDER_PROMPT', prompt_id: p.id, values }, async (res) => {
-    const textToInsert = (res && res.ok && res.data && res.data.rendered) || previewBox.value;
+  try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.id) return;
-
-    await chrome.scripting.executeScript({
+    if (!tab?.id) return showError();
+    const res = await chrome.runtime.sendMessage({ type: 'NEXUS_RENDER_PROMPT', prompt_id: p.id, values });
+    if (!res?.ok || typeof res.data?.rendered !== 'string') return showError(res);
+    const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      args: [textToInsert],
+      args: [res.data.rendered],
       func: (text) => {
-        const el =
-          document.querySelector('textarea') ||
-          document.querySelector('[contenteditable="true"]');
-        if (!el) {
-          alert('当前页面未找到可插入的聊天输入框');
-          return;
-        }
+        const el = [...document.querySelectorAll('textarea:not(:disabled):not(:read-only), [contenteditable="true"]')]
+          .find((item) => item.getClientRects().length && getComputedStyle(item).visibility === 'visible');
+        if (!el) return false;
         el.focus();
-        if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-          el.value = text;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
+        if (el instanceof HTMLTextAreaElement) {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, text);
         } else {
           el.textContent = text;
-          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
         }
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        return true;
       },
     });
-  });
+    detailEl.textContent = result ? '已插入输入框，未发送。' : '当前页面未找到可编辑的聊天输入框。';
+  } catch {
+    showError();
+  }
 });
 
-if (observeBtn) {
-  observeBtn.addEventListener('click', async () => {
+observeBtn.addEventListener('click', async () => {
+  try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.id || !tab.url) return;
-
-    const results = await chrome.scripting.executeScript({
+    if (!tab?.id || !tab.url?.startsWith('https://')) return showError();
+    const origin = new URL(tab.url).origin;
+    const [{ result: percent }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => {
-        const visibleText = document.body ? document.body.innerText : '';
-        const pctMatch = visibleText.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
-        return {
-          title: document.title,
-          percent: pctMatch ? Math.min(100, Number(pctMatch[1])) : null,
-        };
+        const matches = [...document.body.innerText.matchAll(/(?<![\d.-])(\d{1,3}(?:\.\d+)?)\s*%/g)];
+        if (matches.length !== 1 || Number(matches[0][1]) > 100) return null;
+        return Number(matches[0][1]);
       },
     });
-
-    const extracted = results && results[0] && results[0].result;
-    if (!extracted || extracted.percent === null) {
-      detailEl.textContent = '当前页面未找到可见的百分比额度数字。';
+    if (percent === null) {
+      detailEl.textContent = '页面未显示唯一有效的百分比，未同步。';
       return;
     }
-
-    chrome.runtime.sendMessage(
-      {
-        type: 'NEXUS_SUBMIT_OBSERVATION',
-        payload: {
-          page_url: tab.url,
-          quota_scope: extracted.title.slice(0, 60) || '网页可见额度',
-          percent_used: extracted.percent,
-        },
-      },
-      (res) => {
-        if (res && res.ok) {
-          detailEl.textContent = `已同步可见额度：已用 ${extracted.percent}%（标记为网页观测值）`;
-        }
-      },
-    );
-  });
-}
+    if (!confirm(origin + ' 显示的 ' + percent + '% 是否为已用额度？若为剩余额度或其他数据，请取消。')) return;
+    const res = await chrome.runtime.sendMessage({
+      type: 'NEXUS_SUBMIT_OBSERVATION',
+      payload: { page_url: origin, percent_used: percent },
+    });
+    if (!res?.ok || res.data?.measurement !== 'observed') return showError(res);
+    detailEl.textContent = '已同步可见额度：已用 ' + percent + '%（网页观测值）';
+  } catch {
+    showError();
+  }
+});

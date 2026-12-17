@@ -5,7 +5,7 @@
 
 ## 概述
 
-Nexus AI（智枢）是一个面向个人用户的 Local-first 跨平台 AI 控制中心，采用 **Electron 桌面应用 + Chrome/Edge 浏览器扩展 + Node.js 本地后台服务** 的三组件解耦架构。
+Nexus AI（智枢）是一个面向个人用户的 本地优先的 Windows AI 控制中心，采用 **Electron 桌面应用 + Chrome/Edge 浏览器扩展 + Node.js 本地后台服务** 的三组件解耦架构。
 
 核心能力围绕 **Observe（观察）· Control（控制）· Improve（增强）** 建设：
 - 统一观察多平台 AI 用量、费用、额度与运行状态（严格区分实测、观测、手动、估算与未知）。
@@ -34,7 +34,7 @@ nexus-ai/
 
 ```powershell
 # 安装依赖
-npm.cmd install
+npm.cmd ci
 
 # 类型检查和全量自动化验收测试
 npm.cmd run typecheck
@@ -44,11 +44,13 @@ npm.cmd test
 npm.cmd run build:service
 npm.cmd run build:renderer --workspace=@nexus-ai/desktop
 
-# 一键启动桌面端（自动拉起本地 SQLite 后台服务，也可直接双击桌面「Nexus AI（智枢）.lnk」）
+# 一键启动桌面端（自动拉起本地 SQLite 后台服务）
 npm.cmd run start:electron --workspace=@nexus-ai/desktop
 ```
 
 ## 当前阶段
+
+详见[项目首页](README.md)和[实测记录](docs/verification.md)。运行 `npm.cmd run verify` 可一次验证类型、测试、扩展语法和三项构建。
 
 **V1.0.0** 提供八个模块、配置迁移与受控历史清理。数据库沿用 SQLite V7。发布版使用 Electron 自带运行时，桌面端和原生桥均无需用户安装 Node.js。外部 Agent 各自需要对应的 CLI 和账号。
 

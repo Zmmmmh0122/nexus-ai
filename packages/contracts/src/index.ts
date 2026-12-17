@@ -394,6 +394,26 @@ export const QuotaSnapshotRecordSchema = z.object({
 });
 export type QuotaSnapshotRecord = z.infer<typeof QuotaSnapshotRecordSchema>;
 
+// Explicit hosts only. Never attribute an arbitrary page to a default provider.
+export const BrowserObservationSchema = z.object({
+  page_url: z.string().url().max(2048),
+  quota_scope: z.string().trim().min(1).max(100).optional(),
+  percent_used: z.number().min(0).max(100),
+}).strict().transform((input, ctx) => {
+  const url = new URL(input.page_url);
+  const sources = new Map([
+    ['chatgpt.com', 'openai'], ['platform.openai.com', 'openai'], ['claude.ai', 'anthropic'],
+    ['gemini.google.com', 'google'], ['cursor.com', 'cursor'], ['www.cursor.com', 'cursor'],
+    ['platform.deepseek.com', 'deepseek'],
+  ]);
+  const provider = sources.get(url.hostname);
+  if (!provider || url.protocol !== 'https:' || url.port || url.username || url.password) {
+    ctx.addIssue({ code: 'custom', message: 'Unsupported observation source' });
+    return z.NEVER;
+  }
+  return { provider, host: url.hostname, quota_scope: input.quota_scope, percent_used: input.percent_used };
+});
+
 export const CreateQuotaSnapshotInputSchema = z.object({
   account_id: z.string().min(1).default('acct_manual'),
   provider: z.string().min(1),

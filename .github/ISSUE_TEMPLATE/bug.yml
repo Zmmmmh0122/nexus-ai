@@ -1,0 +1,27 @@
+name: 问题反馈 · Bug report
+description: 提交可复现的问题，安全问题请走私密渠道
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: 请移除账号、密钥、配对码和本地路径。安全问题请查看 [SECURITY.md](https://github.com/Zmmmmh0122/nexus-ai/blob/main/SECURITY.md)。
+  - type: input
+    id: environment
+    attributes:
+      label: 环境与版本
+      placeholder: v1.0.0 安装版，Windows 11 x64，Edge 159
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最短复现步骤
+      description: 从打开哪个模块开始，依次点击了什么？
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果
+    validations:
+      required: true

@@ -9,11 +9,6 @@
     "scripting",
     "nativeMessaging"
   ],
-  "optional_host_permissions": [
-    "https://chatgpt.com/*",
-    "https://claude.ai/*",
-    "https://gemini.google.com/*"
-  ],
   "action": {
     "default_title": "Nexus AI（智枢）",
     "default_popup": "popup.html"

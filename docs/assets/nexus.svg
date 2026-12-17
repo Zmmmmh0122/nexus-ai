@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Nexus AI</title>
+  <defs>
+    <linearGradient id="violet" x2=".94" y2="1">
+      <stop stop-color="#5559ed"/><stop offset=".54" stop-color="#9451ee"/><stop offset="1" stop-color="#28c9ed"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="34" fill="url(#violet)"/>
+  <path d="M73 23 31 69h29l-5 36 42-49H68z" fill="none" stroke="white" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

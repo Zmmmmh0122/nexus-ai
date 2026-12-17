@@ -65,7 +65,7 @@ npm.cmd test
 npm.cmd run dist:win
 ```
 
-`dist:win` 先通过 esbuild 打包独立服务、构建扩展与 Windows 本地桥，再执行 Vite 和 electron-builder。服务外部依赖只允许 Node 内置模块。首屏静态 JS 合计超过 250,000 字节会让构建失败。`release\` 包含 Portable、NSIS 和完整解包目录。构建禁用自动发布。当前脚本生成未签名版本，正式对外分发前需另行配置代码签名并验证证书。
+`dist:win` 先通过 esbuild 打包独立服务、构建扩展与 Windows 本地桥，再执行 Vite 和 electron-builder。服务外部依赖只允许 Node 内置模块。首屏静态 JS 合计超过 250,000 字节会让构建失败。`release\` 包含 Portable、NSIS 和完整解包目录。构建禁用自动发布。当前脚本生成未签名版本，发布页提供 SHA-256，可信签名仍待配置。
 
 浏览器宿主位于 `resources\browser`，保留整个目录结构。`NexusHost.exe` 转发浏览器的二进制帧，使用相对位置固定的 `Nexus AI.exe` 加载 `host.mjs`。`--register` 由用户显式执行，限定浏览器、扩展来源与当前用户。常规构建和自动化测试不会修改注册表。手工配对步骤见 [用户指南](USER_GUIDE.md)。
 
@@ -77,3 +77,7 @@ python scripts/smoke-windows.py "release\Nexus-AI-1.0.0-x64-Portable.exe"
 ```
 
 检查八个模块、隔离桥、WebSocket、主题切换、恢复与清理确认、在线备份和退出。解包版还通过真实 stdio 帧验证本地桥、DPAPI、配对、共享模板与撤销。该脚本不执行 Windows 安装向导或浏览器注册。要验证完整用户路径，需在单独的 Windows 测试配置中运行安装和卸载、在 Chrome 与 Edge 中分别加载并配对，再检查撤销后的访问结果。
+
+## 公开发行检查
+
+`npm.cmd run verify` 顺序执行类型检查、Vitest、扩展脚本语法检查、本地服务构建、原生桥构建与渲染构建。安装包使用 `apps/desktop/build/uninstall-list.cjs` 在 afterPack 阶段生成卸载清单。若更换打包器，请复核清单外的辅助文件。依照[实测记录](docs/verification.md)在独立配置中验证安装和浏览器交互。

@@ -235,4 +235,20 @@ describe('V1.0 release', () => {
     expect(store.listWorkspaces()).toEqual(workspaces);
     expect(fs.readFileSync(source, 'utf8')).toBe('keep');
   });
+  it('only records supported browser origins and valid percentages as observed usage', async () => {
+    const { request } = await start();
+    const url = 'https://chatgpt.com/settings?private=ignored';
+    for (const page_url of ['https://unknown.test', 'https://chatgpt.com.example.org', 'bad', 'http://claude.ai']) {
+      expect((await request('observations', { page_url, percent_used: 34 })).status).toBe(422);
+    }
+    for (const percent_used of [null, '30', -1, 100.1]) {
+      expect((await request('observations', { page_url: url, percent_used })).status).toBe(422);
+    }
+    const res = await request('observations', { page_url: url, percent_used: 34 });
+    expect(res.status).toBe(201);
+    const snapshot = await res.json();
+    expect(snapshot).toMatchObject({ provider: 'openai', percent_used: 34, remaining_value: 66, measurement: 'observed' });
+    expect(JSON.stringify(snapshot)).not.toContain('private=ignored');
+  });
+
 });

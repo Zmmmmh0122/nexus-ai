@@ -35,7 +35,7 @@ Nexus AI 采用三个可独立失效的运行组件：
 
 导入按模型厂商和模型 ID、提示词 ID 或唯一标题、规则 ID 合并。提示词内容变化时追加版本，重放相同内容不增加价格、修订或设置版本。保留私有模板的分享边界。新模板默认私有，新增或变更的派发规则停用并保留审批。服务在同一写事务内完成变更、审计和可选幂等键记录。提交后发布 `configuration.imported` 或 `maintenance.cleaned` 及单项事件，桌面合并短时间内的刷新请求。
 
-`apps/service/build.mjs` 将 workspace、Zod、ws 打成单文件 ESM。安装目录由 `Nexus AI.exe`、`resources/app.asar`、`resources/service.mjs` 和 `resources/browser` 组成。桌面主进程通过 `ELECTRON_RUN_AS_NODE=1` 启动服务并使用仅进程生命周期内的引导令牌。浏览器经 `NexusHost.exe` 转发 stdio 帧到 `host.mjs`，宿主按扩展 ID 使用 DPAPI 保存令牌。服务只在审批后首次有效领取时生成凭据，数据库保留哈希和领取状态。
+`apps/service/build.mjs` 将 workspace、Zod、ws 打成单文件 ESM。安装目录由 `Nexus AI.exe`、`resources/app.asar`、`resources/service.mjs` 和 `resources/browser` 组成。桌面主进程通过 `ELECTRON_RUN_AS_NODE=1` 启动服务并使用仅进程生命周期内的引导令牌。浏览器经 `NexusHost.exe` 转发 stdio 帧到 `host.mjs`，宿主按浏览器与扩展 ID 使用 DPAPI 分开保存令牌，读取服务会话复核授权。撤销导致 401 时删除对应的本机令牌。服务只在审批后首次有效领取时生成凭据，数据库保留哈希和领取状态。
 
 ## 阶段演进
 
@@ -45,3 +45,7 @@ Nexus AI 采用三个可独立失效的运行组件：
 - **V0.4 Intelligence Center（已完成）**：Model Center（含新一代模型自动发现）与 Prompt Center（含扩展快捷插入）。
 - **V0.5 Workspace & Automation（已完成）**：项目上下文受控共享、本地自动化规则引擎与通知日报中心。
 - **V1.0 Stable Release** 已加入跨库配置恢复、受控清理、按需分包、Windows x64 交付件和用户及开发者指南。
+
+## 浏览器观测
+
+`POST /v1/observations` 使用 `BrowserObservationSchema` 校验允许的 HTTPS 网站和 0 至 100 的已用百分比，厂商由网站主机名确定。扩展只提交网站来源和确认过的百分比。服务仍允许可选的 `quota_scope` 标签，观测值标记为 `observed`，不进入实付账单。

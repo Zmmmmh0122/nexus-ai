@@ -1,15 +1,14 @@
 # Nexus AI（智枢）— ChatGPT / Codex 无缝接力开发完整交接包
 
-> **V1.0 接力更新（2026-12-16）**  第 6 节四项开发任务已经完成，本地版本为 `1.0.0`。当前以 [HANDOFF.md](HANDOFF.md)、[TASKS.md](TASKS.md)、[用户指南](USER_GUIDE.md) 和 [开发指南](DEVELOPER.md) 为准。测试 6 个文件 28/28 通过，首屏 JS 239.84 kB，Windows 便携版和安装包在 `release/`。尚未进行系统安装、浏览器真实注册或签名发布。
+> **2026-12-17 · V1.0.0**　第 6 节开发任务已完成。请以 [当前交接](HANDOFF.md)、[用户指南](USER_GUIDE.md) 和 [实测记录](docs/verification.md) 为准。6 个测试文件共 29 项通过，已实测 Windows 11 安装、覆盖、卸载及双浏览器配对。Windows 10 与数字签名仍待完成。
 >
 > 下文为 V0.5 的原始交接记录，保留历史基线、设计要求与第 6 节验收目标。旧提交号、待办、命令和凭据生命周期仅代表交接时状态。
 
 
 > **生成时间**：2026-12-16 (+08:00)  
-> **当前版本**：`v0.5.0`（Git 分支：`main`，最新提交：`db49537`，工作树干净）  
-> **项目本地路径**：`C:\Projects\nexus-ai`  
+> **当前版本**：`v0.5.0`（Git 分支：`main`，最新提交：`6d5810a`，工作树干净）
+> **仓库地址** [Zmmmmh0122/nexus-ai](https://github.com/Zmmmmh0122/nexus-ai)
 > **本机运行数据目录**：`%LOCALAPPDATA%\NexusAI\`（SQLite 数据库：`%LOCALAPPDATA%\NexusAI\data\nexus.sqlite`，当前 `Schema Version = 7`）  
-> **桌面启动快捷方式**：`%USERPROFILE%\Desktop\Nexus AI（智枢）.lnk`
 
 ---
 
@@ -183,7 +182,7 @@ nexus-ai/
 在 PowerShell 中进入项目目录执行：
 
 ```powershell
-cd C:\Projects\nexus-ai
+cd .\nexus-ai
 
 # 1. 运行全量自动化测试（当前 5 个测试文件，19/19 通过，耗时 ~1.9s）
 npm.cmd test

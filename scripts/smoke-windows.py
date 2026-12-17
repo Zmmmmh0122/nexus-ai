@@ -88,11 +88,15 @@ def verify_bridge(page, executable, env):
     page.get_by_text("撤销", exact=True).wait_for()
     claimed = send("claim_pairing", pairing_id=pairing["pairing_id"])
     assert claimed["status"] == "approved" and "token" not in claimed
+    assert send("health", browser="edge")["paired"] is False
+    assert send("list_prompts", browser="edge")["error"] == "NOT_PAIRED"
     templates = send("list_prompts")["items"]
     assert templates and all(p["shared_with_extension"] for p in templates)
     page.get_by_text("撤销", exact=True).click()
     page.get_by_text("revoked", exact=True).wait_for()
-    assert send("list_prompts")["error"] == "PAIRING_REVOKED"
+    assert send("render_prompt", prompt_id=templates[0]["id"])["error"] == "PAIRING_REVOKED"
+    assert send("health")["paired"] is False
+    assert send("list_prompts")["error"] == "NOT_PAIRED"
     print("PASS: native framing, six-digit pairing, DPAPI, shared prompts, revocation")
 
 

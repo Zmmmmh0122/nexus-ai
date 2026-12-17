@@ -4,12 +4,15 @@ directories:
   output: ../../release
 electronDist: ../../node_modules/electron/dist
 asar: true
+afterPack: build/uninstall-list.cjs
 npmRebuild: false
 files:
   - dist/**/*
   - electron/*.cjs
   - package.json
 extraResources:
+  - from: ../../LICENSE
+    to: LICENSE.txt
   - from: ../../USER_GUIDE.md
     to: USER_GUIDE.md
   - from: ../service/dist/service.mjs
@@ -17,6 +20,7 @@ extraResources:
   - from: ../native-host/dist
     to: browser
 win:
+  icon: build/icon.ico
   target:
     - portable
     - nsis
@@ -24,6 +28,8 @@ win:
 portable:
   artifactName: Nexus-AI-${version}-${arch}-Portable.${ext}
 nsis:
+  include: build/installer.nsh
+  shortcutName: Nexus AI (智枢)
   artifactName: Nexus-AI-${version}-${arch}-Setup.${ext}
   oneClick: false
   perMachine: false

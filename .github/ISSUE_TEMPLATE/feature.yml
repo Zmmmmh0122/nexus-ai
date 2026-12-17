@@ -1,0 +1,17 @@
+name: 功能建议 · Feature request
+description: 描述你的工作流程和需要解决的问题
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你希望完成什么任务？现在哪里不方便？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 希望看到的结果
+      description: 若需要连接外部工具，请说明所需数据和授权范围。
+    validations:
+      required: true

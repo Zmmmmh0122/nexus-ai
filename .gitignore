@@ -10,3 +10,5 @@ release/
 coverage/
 .vite/
 *.log
+__pycache__/
+*.pyc

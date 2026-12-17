@@ -3,7 +3,6 @@ import { WindowsCredentialVault, readDiscovery, resolveNexusPaths } from '@nexus
 const origin = process.argv[2] ?? '';
 const extensionId = /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1];
 if (!extensionId) throw new Error('Missing extension origin');
-const EXTENSION_TOKEN_REF = 'native_host_' + extensionId;
 
 function writeNativeMessage(obj: unknown): void {
   const payload = Buffer.from(JSON.stringify(obj), 'utf8');
@@ -14,11 +13,14 @@ function writeNativeMessage(obj: unknown): void {
 
 async function handleMessage(msg: {
   action?: string;
+  browser?: string;
   pairing_id?: string;
   prompt_id?: string;
   values?: Record<string, string>;
   payload?: unknown;
 }): Promise<unknown> {
+  // Chrome and Edge assign the same ID to an unpacked extension at the same path.
+  const tokenRef = 'native_host_' + (msg.browser === 'edge' ? 'edge_' : 'chrome_') + extensionId;
   const paths = resolveNexusPaths();
   const vault = new WindowsCredentialVault(paths.vault);
   const discovery = readDiscovery(paths.discoveryFile);
@@ -28,7 +30,12 @@ async function handleMessage(msg: {
   if (msg.action === 'health') {
     const res = await fetch(`${baseUrl}/v1/health`);
     const health = (await res.json()) as Record<string, unknown>;
-    return { ...health, paired: Boolean(vault.getSecret(EXTENSION_TOKEN_REF)) };
+    const token = vault.getSecret(tokenRef);
+    if (!token) return { ...health, paired: false };
+    const session = await fetch(baseUrl + '/v1/session', { headers: { Authorization: 'Bearer ' + token } });
+    if (session.status === 401) vault.deleteSecret(tokenRef);
+    else if (!session.ok) return { error: 'BRIDGE_ERROR' };
+    return { ...health, paired: session.ok };
   }
 
   if (msg.action === 'request_pairing') {
@@ -44,26 +51,30 @@ async function handleMessage(msg: {
     const res = await fetch(`${baseUrl}/v1/pairing/${encodeURIComponent(msg.pairing_id)}/claim`);
     const data = (await res.json()) as { status?: string; token?: string; client_id?: string };
     if (data.status === 'approved' && data.token) {
-      vault.setSecret(EXTENSION_TOKEN_REF, data.token);
+      vault.setSecret(tokenRef, data.token);
       return { status: 'approved', client_id: data.client_id };
     }
     return { status: data.status === 'approved' ? 'already_claimed' : data.status };
   }
 
-  const token = vault.getSecret(EXTENSION_TOKEN_REF);
+  const token = vault.getSecret(tokenRef);
   if (!token) {
     return { error: 'NOT_PAIRED' };
   }
 
-  if (msg.action === 'list_prompts') {
-    const res = await fetch(`${baseUrl}/v1/prompts?shared_only=true`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+  function authenticatedResult(res: Response) {
     if (res.status === 401) {
-      vault.deleteSecret(EXTENSION_TOKEN_REF);
+      vault.deleteSecret(tokenRef);
       return { error: 'PAIRING_REVOKED' };
     }
+    if (!res.ok) return { error: 'REQUEST_REJECTED' };
     return res.json();
+  }
+
+  if (msg.action === 'list_prompts') {
+    return authenticatedResult(await fetch(baseUrl + '/v1/prompts?shared_only=true', {
+      headers: { Authorization: 'Bearer ' + token },
+    }));
   }
 
   if (msg.action === 'render_prompt' && msg.prompt_id) {
@@ -75,7 +86,7 @@ async function handleMessage(msg: {
       },
       body: JSON.stringify({ values: msg.values ?? {} }),
     });
-    return res.json();
+    return authenticatedResult(res);
   }
 
   if (msg.action === 'submit_observation') {
@@ -87,7 +98,7 @@ async function handleMessage(msg: {
       },
       body: JSON.stringify(msg.payload ?? {}),
     });
-    return res.json();
+    return authenticatedResult(res);
   }
 
   return { error: 'ACTION_NOT_ALLOWED' };

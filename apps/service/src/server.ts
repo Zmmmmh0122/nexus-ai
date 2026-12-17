@@ -18,6 +18,7 @@ import {
   CreatePairingInputSchema,
   CreatePipelineInputSchema,
   CreatePromptInputSchema,
+  BrowserObservationSchema,
   CreateQuotaSnapshotInputSchema,
   CreateTaskInputSchema,
   CreateWorkspaceInputSchema,
@@ -1000,42 +1001,24 @@ export class NexusService {
           this.sendError(res, 403, 'FORBIDDEN', 'Missing observations.submit scope', requestId);
           return;
         }
-        const raw = (await this.readJsonBody(req)) as {
-          page_url?: string;
-          provider?: string;
-          quota_scope?: string;
-          window_id?: string;
-          percent_used?: number;
-          used_value?: number;
-          limit_value?: number;
-          unit?: string;
-        };
-        const host = raw.page_url ? new URL(raw.page_url).hostname : 'browser-page';
-        const provider =
-          raw.provider ??
-          (host.includes('chatgpt') || host.includes('openai')
-            ? 'openai'
-            : host.includes('claude')
-              ? 'anthropic'
-              : host.includes('gemini') || host.includes('google')
-                ? 'google'
-                : host.includes('cursor')
-                  ? 'cursor'
-                  : 'deepseek');
-
+        const parsed = BrowserObservationSchema.safeParse(await this.readJsonBody(req));
+        if (!parsed.success) {
+          this.sendError(res, 422, 'VALIDATION_ERROR', 'Invalid browser observation', requestId);
+          return;
+        }
+        const { host, provider, percent_used, quota_scope } = parsed.data;
         const { snapshot, event } = this.storage.recordQuotaSnapshot(
           {
-            account_id: `acct_web_${provider}`,
+            account_id: 'acct_web_' + provider,
             provider,
-            quota_scope: raw.quota_scope || `${host} 网页账号`,
-            window_id: raw.window_id || 'web_observed',
+            quota_scope: quota_scope || host + ' 网页账号',
+            window_id: 'web_observed',
             window_type: 'unknown',
-            unit: raw.unit || '%',
-            limit_value: raw.limit_value ?? (raw.percent_used !== undefined ? 100 : null),
-            used_value: raw.used_value ?? raw.percent_used ?? null,
-            remaining_value:
-              raw.percent_used !== undefined ? Math.max(0, Number((100 - raw.percent_used).toFixed(1))) : null,
-            percent_used: raw.percent_used ?? null,
+            unit: '%',
+            limit_value: 100,
+            used_value: percent_used,
+            remaining_value: Number((100 - percent_used).toFixed(2)),
+            percent_used,
             measurement: 'observed',
             source_label: `浏览器可见页面采集 (${host})`,
           },
